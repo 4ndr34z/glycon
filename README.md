@@ -1,18 +1,18 @@
 <div align="center">
   <img src="glycon/static/images/glycon2.png" alt="Glycon Logo" width="200"/>
-  <h1>🛡️ Glycon - C2 Framework</h1>
-  <p><em>Small Command and Control Framework for Red Team Operations and Pentesting</em></p>
+  <h1>🛡️ Glycon — C2 Framework</h1>
+  <p><em>Modular Command &amp; Control Framework for Authorized Red Team Operations and Pentesting</em></p>
 </div>
 
 ---
 
 ## 📋 Table of Contents
 - [🚀 Quick Start](#-quick-start)
-- [⚙️ Installation](#️-installation)
-- [🎯 Usage](#-usage)
+- [⚙️ Installation & Setup](#️-installation--setup)
+- [🎯 Command Line Options & Usage](#-command-line-options--usage)
 - [📚 Features](#-features)
+- [⌨️ Terminal `#` Shortcuts](#️-terminal--shortcuts)
 - [🔄 Version History](#-version-history)
-- [🤝 Contributing](#-contributing)
 - [📄 License](#-license)
 
 ---
@@ -20,50 +20,65 @@
 ## 🚀 Quick Start
 
 ### Prerequisites
-- Python 3.11+
-- Virtual environment support
+- **Python 3.11+** (with `venv` support)
+- **Node.js / npm** *(optional, only required if rebuilding local Tailwind CSS)*
+- **Docker** *(optional, only required for Donut shellcode generation)*
 
-### Installation
+### One-Command Bootstrap & Launch
+`run.py` automatically creates and manages the local Python virtual environment (`./venv`), verifies and installs dependencies from `requirements.txt`, and launches an interactive setup and SSL/TLS configuration menu:
+
 ```bash
-# Clone the repository
-git clone <repository-url>
+git clone https://github.com/4ndr34z/glycon.git
 cd glycon
 
-# Create virtual environment
-python3 -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Install dependencies
-pip install -r requirements.txt
-```
-
-### Running Glycon
-```bash
-# Basic run (HTTPS on 443 + HTTP on 5555)
+# Launch with automatic venv bootstrap and interactive setup menu
 python3 run.py
-
-# Development mode (HTTP only)
-python3 run.py --no-ssl --http-port 3000
 ```
 
-**Default Credentials:**
-- 👤 Username: `admin`
-- 🔑 Password: `password`
+**Default Web UI Credentials:**
+- 👤 **Username:** `admin`
+- 🔑 **Password:** `password` *(can be changed in **Settings → Operator Password**)*
 
 ---
 
-## ⚙️ Installation
+## ⚙️ Installation & Setup
 
-### Detailed Setup
+### 1. Standard Installation (Automatic or Manual)
+
+**Option A — Automatic Bootstrap (Recommended):**
 ```bash
-# 1. Create and activate virtual environment
+python3 run.py
+```
+On first run, `run.py` will:
+1. Create `./venv` if it does not exist.
+2. Install/update packages from `requirements.txt` (tracked via SHA-256 hash).
+3. Present an interactive menu to configure listener ports, Base URL, self-signed TLS certificates, or automated Let's Encrypt DNS-01 certificates.
+
+**Option B — Manual Virtual Environment Setup:**
+```bash
 python3 -m venv venv
-source venv/bin/activate
-
-# 2. Install Python dependencies
+source venv/bin/activate  # On Windows: venv\Scripts\activate
 pip install -r requirements.txt
+python3 run.py --no-menu
+```
 
-# 3. (Optional) For shellcode functionality - Install Donut
+### 2. SSL / TLS Certificate Setup
+Glycon supports three SSL modes directly from `python3 run.py`:
+1. **Self-Signed Certificate**: Automatically generated on startup (`cert.pem` & `key.pem`) or via `--gen-ssl --ssl-cn <domain_or_ip>`.
+2. **Let's Encrypt (Certbot DNS-01)**: Built-in interactive provisioning supporting **Domeneshop, Cloudflare, DigitalOcean, AWS Route53, Hetzner, Linode, OVH, Gandi, Namecheap, Porkbun, GoDaddy, Google Cloud DNS, and Azure DNS** (including wildcard certificates).
+3. **Reverse Proxy / HTTP-Only**: Run with `--no-ssl` behind Nginx/Caddy with `--base-url /secret-path`.
+
+### 3. Local Tailwind CSS Build (Optional)
+All UI assets are 100% self-hosted and offline-compatible (no external CDNs):
+```bash
+npm install
+npm run build:css   # Minified production build -> glycon/static/css/tailwind.css
+npm run watch:css   # Live watch mode during UI development
+```
+
+### 4. Donut Shellcode Generator (Optional)
+For reflective `.exe`/`.dll` to shellcode conversion:
+```bash
 git clone https://github.com/TheWover/donut
 cd donut
 docker build -t donut .
@@ -71,259 +86,127 @@ docker build -t donut .
 
 ---
 
-## 🎯 Usage
+## 🎯 Command Line Options & Usage
 
-### Command Line Options
-Glycon supports flexible server configuration through command-line arguments:
-
-#### Basic Usage Examples
-```bash
-# 🔒 Production mode (default)
-python3 run.py
-
-# 🧪 Development/Testing mode
-python3 run.py --no-ssl --http-port 3000
-
-# 🌐 Custom HTTP port with SSL
-python3 run.py --http-port 8080
-
-# 🚀 HTTP only mode
-python3 run.py --no-ssl
-```
-
-#### Available Options
+### Available CLI Flags (`run.py`)
 | Flag | Description | Default |
 |------|-------------|---------|
-| `--no-ssl` | Disable HTTPS server (port 443) | `false` |
-| `--http-port PORT` | Specify HTTP server port | `5555` |
+| *(no flags)* | Launch interactive setup & certificate management menu | Interactive |
+| `--no-menu` | Skip interactive menu and start immediately using saved config | `false` |
+| `--host IP` | Bind IP address for HTTP/HTTPS listeners | `0.0.0.0` |
+| `--http-port PORT` | Port for HTTP server | `5555` |
+| `--https-port PORT` | Port for HTTPS server | `443` |
+| `--no-ssl` | Disable HTTPS listener and run HTTP only | `false` |
+| `--gen-ssl` | Generate a new self-signed SSL certificate (`cert.pem` & `key.pem`) | `false` |
+| `--ssl-cn NAME` | Common Name (FQDN or IP) for self-signed SSL certificate | `localhost` |
+| `--base-url PATH` | Base URL path prefix or full URL (e.g. `/c2` or `https://c2.example.com/c2`) | `""` |
 
-#### Advanced Usage Scenarios
-
-**🔧 Development Environment:**
+### Common Launch Examples
 ```bash
-python3 run.py --no-ssl --http-port 3000
-# Runs HTTP server on port 3000 without SSL
-```
-
-**🏭 Production with SSL:**
-```bash
+# Interactive setup menu (configure ports, SSL, Let's Encrypt, Base URL)
 python3 run.py
-# Runs both HTTPS (443) and HTTP (5555) servers
-```
 
-**🔀 Reverse Proxy Setup:**
-```bash
-export BASE_URL=/your-secret-path
-python3 run.py --no-ssl --http-port 5555
-# Perfect for setups with SSL termination at proxy
-```
+# Headless start using saved settings (skip menu)
+python3 run.py --no-menu
 
-**🌍 Custom Configuration:**
-```bash
-python3 run.py --http-port 8080
-# HTTPS on 443, HTTP on 8080
-```
+# Development mode (HTTP only on port 3000)
+python3 run.py --no-menu --no-ssl --http-port 3000
 
-### Web Interface Access
-- **HTTPS:** `https://localhost` (port 443)
-- **HTTP:** `http://localhost:5555` (or custom port)
+# Generate new self-signed certificate for a specific IP/domain and start
+python3 run.py --no-menu --gen-ssl --ssl-cn 10.10.14.5 --https-port 443 --http-port 5555
+
+# Run behind a reverse proxy under a secret path prefix
+python3 run.py --no-menu --no-ssl --http-port 5555 --base-url /tactical-panel
+```
 
 ---
 
 ## 📚 Features
 
-### Core Functionality
-- ✅ **Agent Management** - Deploy and control remote agents
-- ✅ **Real-time Terminal** - Interactive shell access with command history
-- ✅ **Screenshot Capture** - Remote desktop monitoring
-- ✅ **Webcam Capture** - Check if someone is at the remote machine, before taking over the Remote Desktop
-- ✅ **Remote Desktop** - Interactive remote desktop 
-- ✅ **User Spawning** - Spawn agents as other users with `#spawnas`
-- ✅ **Browser Cookie Stealing** - Extract browser cookies
-- ✅ **Browser Credential Stealing** - Extract browser credentials
-- ✅ **Browser History Stealing** - Extract browser history
-- ✅ **Shellcode Execution** - Run shellcode payloads via Donut
-- ✅ **Python In-Memory Execution** - Execute arbitrary Python scripts directly in agent memory
+### Core C2 Capabilities
+- 🖥️ **Cross-Platform Agents (Windows, Linux, macOS)** — Resilient Python agent supporting AES-CBC encrypted HTTP/S beaconing, automatic dependency resolution (PEP 668 & `--user` aware), multi-backend crypto (`pycryptodome`, `pycryptodomex`, `cryptography`), and lazy media module loading.
+- 💻 **Real-Time WebSocket Terminal** — Interactive shell with live directory tracking, asynchronous background process monitoring, process termination (`Kill Process` / `Kill All`), and `#` tactical command shortcuts.
+- 🖼️ **High-Performance Remote Desktop** — Real-time screen streaming over WebSockets with **Interactive Control Mode** (left/right/double-click, drag-and-drop, mouse wheel scrolling, direct keyboard capture, quick text sender, system hotkeys, multi-monitor switching, configurable FPS/Quality, and **Full Screen Mode**).
+- 🐍 **Python Script Runner & Arsenal Integration** — Execute Python scripts **in-memory** (`exec`), as a **subprocess** (with output capture & timeout), or detached in the **background**. Includes one-click loader generation for tools in the **Arsenal** (`.exe`, `.bat`, `.ps1`, `.sh`, `.py`).
+- 🌐 **VaporLink Reverse SOCKS5 Pivot Engine** — Built-in WebSocket-tunneled reverse SOCKS5 proxy with XOR stream obfuscation, token authentication, custom decoy web page (`uploads/vaporlink_www/index.html`), and per-agent pivot control from the UI or `#socks` terminal command.
+- 🧰 **Arsenal Payload Repository** — Upload, manage, and stage offensive tools and scripts (`/uploads/arsenal`) with auto-generated in-memory Python loaders for both Windows (PE reflective/temp loader, Batch, PowerShell) and Linux/macOS (Bash/sh and binary loaders).
 
-### Advanced Features
-- 🔐 **Dual Server Support** - HTTPS + HTTP simultaneous operation
-- 🛡️ **Privilege Escalation** - Elevate to `NT AUTHORITY\SYSTEM` using `#getsystem`
-- 🛡️ **SSL/TLS Encryption** - Secure communications
-- 🛡️ **IP Whitelisting** - Restrict server access to specified IP addresses
-- 🌐 **Reverse Proxy Ready** - Base URL support for proxy deployments
-- ⏰ **Killdate Support** - Automatic agent self-destruction
-- 📊 **Agent Monitoring** - Real-time status and health checks
-- 🎯 **Keylogger** - Capture keystrokes from agents
-- 📁 **Database Storage** - Persistent data storage for all operations
-- ⌨️ **Terminal Shortcuts** - Execute C2 tasks directly from the terminal with `#` commands (e.g., `#screenshot`, `#upload`, `#creds`)
-- 📂 **Bidirectional File Transfer** - Upload files via dialog or exfiltrate via terminal command
-- 🦊 **Live Browser Looting** - Custom mozLz4 decompressor for Firefox session extraction
-- 🎭 **Fake Ransomware Module** - Deploy a professional-looking, full-screen ransom note with a live countdown timer and automatic `explorer.exe` lockdown.
+### Harvesting, Surveillance & Post-Exploitation
+- 🍪 **Cross-Platform Browser Cookie Stealer** — Extracts persistent and session cookies (including active Firefox `mozLz4` sessionstore recovery) in Muncher/WebExtension-compatible JSON format.
+- 🔑 **Credential, History & WiFi Harvester** — Extracts saved browser logins, browsing history, credit cards, and saved WiFi profiles.
+- 📸 **Screenshot & Webcam Surveillance** — On-demand or periodic check-in screenshot capture (with macOS `screencapture` fallback) and OpenCV webcam snapshots (`DShow`/`MSMF`, `V4L2`, `AVFoundation`).
+- 🎙️ **Microphone Audio Capture** — Record ambient audio clips (`.wav`) from the target's default microphone for a configurable duration (`#captureaudio [seconds]`) with built-in browser playback.
+- ⌨️ **Live Keylogger** — Asynchronous keystroke capture streamed to the C2 over WebSockets.
+- ⚡ **Privilege Escalation & Lateral User Spawning (Windows)** — Elevate to `NT AUTHORITY\SYSTEM` (`#getsystem`), trigger stealth UAC loops (`#uacloop`), or spawn agents into another active user's session (`#spawnas <user>`).
+- 💉 **Donut Shellcode & Process Injection** — Convert `.exe`/`.dll` payloads or raw shellcode and execute reflectively.
+- 🎭 **Ransomware Simulation (`#fakeransom` / `#clearransom`)** — Full-screen lock screen simulation with countdown timer and `explorer.exe` lockdown/recovery for tabletop and red team demonstrations.
 
-### Supported Platforms
-- 🪟 Windows agents (Full support + Elevation)
-- 🐧 Linux agents (Basic support + Root detection)
-- 🍎 macOS agents
+### Security & Operational Guardrails
+- 🎨 **100% Local Tailwind CSS UI** — Modern dark tactical interface with zero external CDN or Bootstrap dependencies.
+- 🛡️ **IP Whitelisting & Operator Management** — Restrict C2 web/API access by IP/CIDR and manage operator credentials and database resets directly from **Settings**.
+- ⏰ **Killdate & Self-Destruct** — Scheduled killdate enforcement and instant self-destruct / persistence cleanup.
+
+---
+
+## ⌨️ Terminal `#` Shortcuts
+
+Type `#help` inside any agent's interactive terminal to access built-in C2 task shortcuts:
+
+| Command | Description |
+|---------|-------------|
+| `#help` | Display all available terminal shortcuts |
+| `#ps` | List running processes with high-value migration/injection targets highlighted |
+| `#who` | List user accounts on the target machine with `[Active]` session status |
+| `#python [code]` | Open the Python Script Runner modal or execute inline Python directly in memory |
+| `#socks [start\|stop\|status]` | Start, stop, or check the VaporLink reverse SOCKS5 pivot on the current agent |
+| `#upload` | Open local file picker to upload a file to the agent's current working directory |
+| `#exfiltrate <path>` | Exfiltrate a file from the agent directly to the C2 Loot vault |
+| `#screenshot` | Capture an immediate screenshot from the agent |
+| `#webshot` | Capture a snapshot from the agent's webcam |
+| `#captureaudio [sec]` | Record microphone audio for `[sec]` seconds (default: `15`) |
+| `#creds` | Harvest browser credentials, browsing history, and saved WiFi passwords |
+| `#cookies` | Steal browser cookies across profiles (Chrome, Edge, Firefox) |
+| `#keylogger` / `#nokeylogger` | Start or stop real-time keystroke logging |
+| `#getsystem` | Elevate administrative Windows agent to `NT AUTHORITY\SYSTEM` |
+| `#spawnas <user>` | Spawn a new headless agent under a specified active Windows user session |
+| `#uacloop` | Prompt UAC in a loop until accepted to spawn an elevated agent |
+| `#fakeransom` / `#clearransom` | Deploy or clean up the full-screen ransomware simulation |
 
 ---
 
 ## 🔄 Version History
 
-### Version 2.1 (Current)
-- 🎭 **User Masquerading**: Added `#spawnas <user>` to spawn a new agent process under a different user's context (Requires SYSTEM or Administrator privileges).
-- 🥷 **Stealth Elevation**: Updated `#getsystem` and `#spawnas` to utilize `pythonw.exe` for truly headless background execution, eliminating visible console windows.
-- 🧹 **Artifact Management**: Refined the `#spawnas` mechanism to use transient scheduled tasks and masqueraded temporary files (`.log`) for reliable execution across different user profiles.
+### Version 2.1.x (Current)
+- 🐧🍎 **Linux & macOS Agent Hardening**: Decoupled core vs. optional imports, added PEP 668-aware package installation with timeouts, multi-backend AES encryption (`pycryptodome`/`cryptography`), lazy loading for heavy media modules (`cv2`, `scipy`, `sounddevice`), cross-platform browser paths, and macOS `screencapture`/`AVFoundation` support.
+- 🖥️ **High-Performance Remote Desktop & Fullscreen**: Fixed live mouse/keyboard event forwarding, added multi-monitor coordinate mapping, interactive control mode, and a dedicated Full Screen viewport toggle.
+- 🐍 **Python Script Runner & Shell Arsenal Loaders**: Added in-memory, subprocess, and background Python execution modes plus automated Arsenal loader scripts for `.sh`, `.py`, `.exe`, `.bat`, and `.ps1`.
+- 🌐 **VaporLink Reverse SOCKS5 Pivot**: Integrated WebSocket reverse SOCKS5 proxy manager with `#socks` terminal shortcut and decoy web server.
+- 🔒 **Interactive Bootstrap & Certbot DNS-01**: `run.py` now bootstraps `./venv` automatically and provides an interactive setup menu with 13 DNS providers for Let's Encrypt certificates.
+- 🎨 **Local Tailwind CSS UI**: Complete redesign to a 100% self-hosted Tailwind CSS tactical interface with cleaner task output modals.
+
+### Version 2.1
+- 🎭 **User Masquerading**: Added `#spawnas <user>` to spawn a new agent process under a different user's context.
+- 🥷 **Stealth Elevation**: Updated `#getsystem` and `#spawnas` to utilize `pythonw.exe` for headless background execution.
 
 ### Version 2.0
-- ⚡ **Privilege Escalation**: Added `#getsystem` to elevate administrative agents to `NT AUTHORITY\SYSTEM` via a transient Windows Service.
-- 🛡️ **Visual Privilege Indicators**: Added icons to the agent list to distinguish between `User`, `Administrator`, and `SYSTEM` sessions.
-- 🎭 **Ransomware Module**: Added `#fakeransom` command to simulate a high-impact ransomware attack with countdown timer and UI lockdown.
-- 🧹 **System Recovery**: Added `#clearransom` to restore the target system, restart explorer, and clean up artifacts.
-- ⌨️ **Expanded Help System**: Integrated `#help` directly into the terminal for better discoverability.
-- 📝 **In-Memory Python**: Agents now support `execute_python` task type, allowing for arbitrary code execution without disk artifacts.
-- 🛡️ **Stealth Improvements**: Enhanced explorer lockdown logic for ransomware simulation scenarios.
+- ⚡ **Privilege Escalation**: Added `#getsystem` to elevate administrative agents to `NT AUTHORITY\SYSTEM`.
+- 🎭 **Ransomware Module**: Added `#fakeransom` and `#clearransom` commands.
+- 📝 **In-Memory Python**: Added `execute_python` task type.
 
 ### Version 1.9
-- ⌨️ **Enhanced Terminal**: Added `#` shortcuts for all C2 tasks (screenshot, creds, webcam, etc.)
-- 📂 **Interactive Uploads**: Terminal `#upload` now opens a file picker for local files.
-- 📤 **File Exfiltration**: Added `#exfiltrate` command for easy file retrieval from agents.
-- 🦊 **Firefox Session Recovery**: Implemented custom mozLz4 decompression to extract cookies from active Firefox sessions.
-- 🍪 **Universal Cookie Export**: Standardized JSON format for easy import into browser extensions.
-- 🛠️ **Stability**: Fixed Base64 logging overhead and improved agent template compatibility.
+- ⌨️ **Enhanced Terminal**: Added `#` shortcuts for C2 tasks, interactive `#upload`, `#exfiltrate`, and Firefox `mozLz4` session cookie recovery.
 
-### Version 1.5.3
-- Fixed bug in Remote desktop
-- Added webcam capture
-
-### Version 1.5.2
-- Developed a "Remote Desktop" prototype to serve as a high-impact presentation asset for engaging management and securing buy-in.  
-
-### Version 1.5.1
-- Added IP whitelisting feature to restrict access to the C2 server based on allowed IP addresses.
-- If you lock yourself out, you can reset the whitelist by running: `sqlite3 c2.db "DELETE FROM ip_whitelist;"`
-
-
-### Version 1.5
-- added browser password stealing functionality
-- added browser history stealing functionality
-
-### Version 1.4.9.8
-- added output from shellcode-execution
-
-### Version 1.4.9.7
-- 🔄 Improved shellcode runner with obfuscaion and encryption.
-- 🐛 Fixed an issue where the terminal would not load properly when accessing agents through the web interface.
-- Fixed an issue where the cookie-stealer would not work properly with newer versions of Chrome and Edge.
-
-### Version 1.4.9.5
-- 🐛 Fixed the shellcode runner. It now generates shellcode from executable files (with or without arguments) and loads it reflectively on the target.
-- Raw shellcode loaded from file or pasted as hex also works
-
-### Version 1.4.9.4
-- 🐛 Corrected winget deployment
-- 🥷 Updated Firefox cookiestealing
-
-### Version 1.4.9.2
-- 🐛 Fixed shellcode-runner bug
-
-### Version 1.4.9.1
-- 🔧 Fixed terminal instability issues
-
-### Version 1.4.9
-- 📝 Ascending order in keylogger logs
-- 🍪 Updated cookie stealer functionality
-
-### Version 1.4.8
-- ⌨️ Enhanced keylogger functionality
-
-### Version 1.4.7
-- 💾 Agent settings saved to database
-
-### Version 1.4.6
-- 🚀 Improved shellcode-runner with in-memory execution
-
-### Version 1.4.5
-- 📅 Killdate display in agent info
-- 📦 Auto-install missing modules
-- ⏱️ Checkin interval display
-- 👻 Inactive agent management
-- 🐧 Nix agent support
-- 📥 Winget deployment commands
-
-### Version 1.4.4
-- 💀 Kill-pill functionality
-- 🛡️ Trusted certificate support
-- 🎨 Updated logo
-
-### Version 1.4.3
-- 🌐 Dual server instances (HTTPS + HTTP)
-- 🔀 Reverse proxy support with BASE_URL
-
-### Version 1.4.2
-- 🔧 Multiple shellcode runner formats (exe/dll/binary/hex)
-- 🐛 Fixed headless agent execution
-
-### Version 1.4.1
-- 🐳 Donut integration via Docker
-
-### Version 1.4
-- 🧵 Shellcode execution with Donut
-
-### Version 1.3
-- 📅 Killdate functionality
-- ⚡ Instant first checkin with jitter
-
-### Version 1.2
-- ➕ Agent deployment and deletion functions
-
-### Version 1.1
-- 🍪 Cookie stealer module
-
-### Version 1.0
-- 🔗 Basic agent connectivity
-- 📸 Screenshot functionality
-- 💻 WebSocket terminal with history and directory tracking
-
----
-
-## 🤝 Contributing
-
-Contributions are welcome! Please follow these guidelines:
-
-1. 🍴 Fork the repository
-2. 🌿 Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. 💾 Commit your changes (`git commit -m 'Add amazing feature'`)
-4. 🚀 Push to the branch (`git push origin feature/amazing-feature`)
-5. 📝 Open a Pull Request
-
-### Development Setup
-```bash
-# Install development dependencies
-pip install -r requirements-dev.txt
-
-# Run tests
-python -m pytest
-
-# Format code
-black .
-```
+### Version 1.0 – 1.5.3
+- Initial C2 framework, WebSocket terminal, cookie stealer, Donut shellcode integration, dual HTTP/HTTPS server support, IP whitelisting, Remote Desktop prototype, and webcam capture.
 
 ---
 
 ## 📄 License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
 
 ---
 
 <div align="center">
-  <p><strong>⚠️ Disclaimer:</strong> This tool is for educational and authorized testing purposes only. Use responsibly and in compliance with applicable laws.</p>
-  <p>Made with ❤️ for the cybersecurity community</p>
-</div>
-
----
-
-<div align="center">
-  <p><strong>⚠️ Disclaimer:</strong> This tool is for educational and authorized testing purposes only. Use responsibly and in compliance with applicable laws.</p>
-  <p>Made with ❤️ for the cybersecurity community</p>
+  <p><strong>⚠️ Disclaimer:</strong> This tool is developed strictly for educational purposes and authorized security testing / red team engagements. Use responsibly and in compliance with all applicable laws.</p>
 </div>
