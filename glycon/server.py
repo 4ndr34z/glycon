@@ -1,4 +1,4 @@
-from flask import Flask, request, url_for, abort, redirect
+from flask import Flask, request, url_for, abort, redirect, jsonify
 from flask_socketio import SocketIO
 from flask_login import LoginManager
 from flask_cors import CORS
@@ -8,6 +8,7 @@ from glycon.routes.views import init_view_routes
 from glycon.routes.api import init_api_routes
 from glycon.routes.sockets import init_socket_handlers
 from glycon.routes.screenshots import init_screenshot_handlers
+from glycon.vaporlink import VAPORLINK_MANAGER
 import logging
 import os
 from threading import Thread
@@ -57,6 +58,36 @@ def create_app():
 
    
 
+    # Normalize consecutive slashes and route any prefixed agent/stager requests to canonical endpoints
+    _AGENT_CANONICAL_SUFFIXES = (
+        '/a/p',
+        '/a/d',
+        '/api/checkin',
+        '/api/task_result',
+        '/api/shellcode_output',
+        '/api/killdate_reached',
+        '/api/agent_terminated',
+        '/api/verify_termination',
+        '/api/vaporlink/stage',
+    )
+    _orig_wsgi_app = app.wsgi_app
+    def _normalize_slash_middleware(environ, start_response):
+        path_info = environ.get('PATH_INFO', '')
+        if '//' in path_info:
+            while '//' in path_info:
+                path_info = path_info.replace('//', '/')
+        for suffix in _AGENT_CANONICAL_SUFFIXES:
+            if path_info.endswith(suffix) and path_info != suffix:
+                path_info = suffix
+                break
+        for marker in ('/api/download_shellcode/', '/api/download_runner/'):
+            if marker in path_info and not path_info.startswith(marker):
+                path_info = path_info[path_info.index(marker):]
+                break
+        environ['PATH_INFO'] = path_info
+        return _orig_wsgi_app(environ, start_response)
+    app.wsgi_app = _normalize_slash_middleware
+
     # Enable CORS for all domains
     CORS(app, resources={r"/*": {"origins": "*", "supports_credentials": True}})
 
@@ -90,17 +121,37 @@ def create_app():
     @app.before_request
     def check_ip_whitelist():
         # Skip IP check for API endpoints that agents use (they should be authenticated differently)
-        if (request.path.startswith('/api/checkin') or
-            request.path.startswith('/api/task_result') or
-            request.path.startswith('/api/shellcode_output') or
-            request.path.startswith('/api/killdate_reached') or
-            request.path.startswith('/api/agent_terminated') or
-            request.path.startswith('/api/verify_termination') or
-            request.path in ['/login', '/logout', '/static']):
+                # Handle dynamic prefix for agent endpoints
+        path = request.path
+        # List of agent endpoints to bypass whitelist
+        agent_endpoints = [
+            '/a/p',
+            '/a/d',
+            '/api/checkin', 
+            '/api/task_result', 
+            '/api/shellcode_output', 
+            '/api/killdate_reached', 
+            '/api/agent_terminated', 
+            '/api/verify_termination',
+            '/api/vaporlink/stage',
+            '/vaporlink/decoy',
+            '/login',
+            '/logout',
+            '/static'
+        ]
+        
+        is_agent_path = False
+        for ep in agent_endpoints:
+            if path.endswith(ep) or '/api/download_shellcode/' in path or '/api/download_runner/' in path:
+                is_agent_path = True
+                break
+        
+        if is_agent_path:
             return
 
+
         # Get client IP (handle X-Forwarded-For for proxies)
-        client_ip = request.headers.get('X-Forwarded-For', request.remote_addr)
+        client_ip = request.headers.get('X-Forwarded-For') or request.remote_addr or '127.0.0.1'
         if client_ip and ',' in client_ip:
             client_ip = client_ip.split(',')[0].strip()
 
@@ -134,9 +185,10 @@ def create_app():
         c.execute('''
             CREATE TABLE IF NOT EXISTS blocked_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                timestamp TEXT NOT NULL,
-                ip TEXT NOT NULL,
-                path TEXT NOT NULL
+                first_seen TEXT NOT NULL,
+                last_seen TEXT NOT NULL,
+                ip TEXT NOT NULL UNIQUE,
+                count INTEGER NOT NULL DEFAULT 1
             )
         ''')
 
@@ -173,6 +225,8 @@ def create_app():
             conn.close()
             if row and row[0]:
                 return redirect(row[0])
+            elif VAPORLINK_MANAGER.config.get('web_server', True):
+                return app.response_class(VAPORLINK_MANAGER.get_decoy_html(), mimetype='text/html')
             else:
                 return abort(403)
 
@@ -192,3 +246,7 @@ app, socketio = create_app()
 monitor_thread = Thread(target=agent_status_monitor, args=(app, socketio))
 monitor_thread.daemon = True
 monitor_thread.start()
+
+# Start the integrated VaporLink SOCKS5 pivot engine
+VAPORLINK_MANAGER.start_background_loop()
+

