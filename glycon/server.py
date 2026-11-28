@@ -250,30 +250,3 @@ monitor_thread.start()
 # Start the integrated VaporLink SOCKS5 pivot engine
 VAPORLINK_MANAGER.start_background_loop()
 
-
-def _auto_version_save_watcher():
-    """Watches project source files and auto-bumps version.py (x.y.0..99 -> x.(y+1).0) on file save."""
-    try:
-        from bump_version import bump, collect_source_mtimes
-        prev_mtimes = collect_source_mtimes()
-    except Exception:
-        return
-
-    while True:
-        time.sleep(1.5)
-        try:
-            cur_mtimes = collect_source_mtimes()
-            changed = any(
-                fpath not in prev_mtimes or cur_mtimes[fpath] > prev_mtimes[fpath]
-                for fpath in cur_mtimes
-            )
-            if changed:
-                new_ver = bump()
-                print(f"[Version] Fil lagret -> Versjonsnummer automatisk økt til v.{new_ver}", flush=True)
-            prev_mtimes = cur_mtimes
-        except Exception:
-            pass
-
-
-version_watcher_thread = Thread(target=_auto_version_save_watcher, name="VersionSaveWatcher", daemon=True)
-version_watcher_thread.start()

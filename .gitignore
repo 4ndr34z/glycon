@@ -9,7 +9,20 @@ glycon/shellcodes/
 glycon/agents/agent.py
 agents/agent.py
 glycon/uploads/
-uploads/arsenal
+uploads/*
+!uploads/vaporlink_www/
+!uploads/vaporlink_www/index.html
+screenshots/
+glycon/screenshots/
+webcam_captures/
+glycon/webcam_captures/
+audio_captures/
+glycon/audio_captures/
+cookies/
+glycon/cookies/
+stolen_data/
+glycon/stolen_data/
+cookie_stealer/
 TODO.md
 todo.md
 
@@ -51,15 +64,43 @@ env.bak/
 venv.bak/
 
 # ==========================================
-# DATABASER & LOGGER
+# DATABASER, OPPTAK, SCREENSHOTS & EXFILTRERT DATA
 # ==========================================
 *.log
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite3-journal
 db.sqlite3
 db.sqlite3-journal
 c2.db
 c2.db-shm
 c2.db-wal
+glycon/c2.db
+glycon/c2.db-shm
+glycon/c2.db-wal
 *.local
+*.wav
+*.mp3
+*.ogg
+*.flac
+*.m4a
+*.webm
+*.mp4
+*.avi
+*cookies*.txt
+*cookies*.json
+*cookies*.zip
+*screenshot*.png
+*screenshot*.jpg
+*screenshot*.jpeg
+*webcam*.png
+*webcam*.jpg
+*webcam*.jpeg
+*audio*.wav
 
 # ==========================================
 # TESTER, DEKKING & CACHE

@@ -86,35 +86,40 @@
 </div>
 
 <!-- Task Detail Modals -->
+<div id="task-modals-container">
 {% for task in tasks %}
 <div class="glycon-modal modal fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm" id="taskModal{{ task.id }}" tabindex="-1">
-    <div class="bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl max-w-2xl w-full overflow-hidden">
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl max-w-4xl w-full overflow-hidden">
         <div class="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/50">
             <div class="flex items-center gap-2.5">
                 <span class="text-cyan-400">{{ icon('terminal', 'w-5 h-5') }}</span>
-                <h3 class="text-base font-semibold text-slate-100">Task #{{ task.id }} Telemetry</h3>
+                <h3 class="text-base font-semibold text-slate-100">Task #{{ task.id }} Telemetry ({{ task.task_type }})</h3>
             </div>
             <button type="button" data-modal-close class="text-slate-400 hover:text-slate-100 p-1.5 rounded-lg hover:bg-slate-800">
                 {{ icon('close', 'w-5 h-5') }}
             </button>
         </div>
         <div class="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
-            <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Execution Status</span>
-                {{ status_badge(task.status) }}
-            </div>
-            <div>
-                <h4 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Task Payload / Parameters</h4>
-                <pre class="p-4 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-emerald-300 overflow-x-auto whitespace-pre-wrap break-all">{{ task.task_data|tojson }}</pre>
-            </div>
-            {% if task.task_type == 'shellcode' %}
-            <div>
-                <h4 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Shellcode Output</h4>
-                <div id="shellcode-output-{{ task.id }}" class="p-4 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-slate-300">
-                    <span class="text-slate-500">Loading shellcode output...</span>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                <div>
+                    <span class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-1">Status</span>
+                    {{ status_badge(task.status) }}
+                </div>
+                <div>
+                    <span class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-1">Created</span>
+                    <span class="text-xs font-mono text-slate-300">{{ task.created_at }}</span>
+                </div>
+                <div>
+                    <span class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-1">Completed</span>
+                    <span class="text-xs font-mono text-slate-300">{{ task.completed_at if task.completed_at else '-' }}</span>
                 </div>
             </div>
-            {% endif %}
+            <div>
+                <h4 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Execution Result / Output</h4>
+                <div id="shellcode-output-{{ task.id }}" class="p-4 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-slate-300">
+                    <span class="text-slate-500">Loading execution output...</span>
+                </div>
+            </div>
         </div>
         <div class="px-6 py-3.5 bg-slate-950/60 border-t border-slate-800 flex justify-end">
             <button type="button" data-modal-close class="tactical-btn-secondary">Close</button>
@@ -122,6 +127,7 @@
     </div>
 </div>
 {% endfor %}
+</div>
 {% endblock %}
 
 {% block extra_js %}
@@ -150,13 +156,53 @@ document.addEventListener('DOMContentLoaded', function() {
         row.innerHTML = `
             <td class="font-mono text-xs text-slate-400">#${GlyconUI.escapeHtml(data.task_id)}</td>
             <td><span class="px-2.5 py-0.5 rounded-md text-xs font-mono font-medium bg-slate-800 text-slate-200 border border-slate-700">${GlyconUI.escapeHtml(data.task_type)}</span></td>
-            <td class="font-mono text-xs"><a href="/agent/${encodeURIComponent(data.agent_id)}" class="text-emerald-400 hover:underline">${GlyconUI.escapeHtml(data.agent_id.substring(0, 8))}</a></td>
+            <td class="font-mono text-xs"><a href="/agent/${encodeURIComponent(data.agent_id)}" class="text-emerald-400 hover:underline">${GlyconUI.escapeHtml(data.agent_id.substring(0, 12))}</a></td>
             <td><span class="badge badge-status-pending inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-amber-500/15 text-amber-400 border border-amber-500/30"><span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>Pending</span></td>
             <td class="font-mono text-xs text-slate-400">${now}</td>
             <td class="completed-at font-mono text-xs text-slate-400">-</td>
-            <td class="text-right">-</td>
+            <td class="text-right">
+                <button type="button"
+                        class="tactical-btn-ghost"
+                        data-modal-target="#taskModal${GlyconUI.escapeHtml(data.task_id)}"
+                        data-bs-toggle="modal"
+                        data-bs-target="#taskModal${GlyconUI.escapeHtml(data.task_id)}"
+                        data-agent-id="${GlyconUI.escapeHtml(data.agent_id)}">
+                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z"/></svg>
+                    <span>Inspect</span>
+                </button>
+            </td>
         `;
         tbody.insertBefore(row, tbody.firstChild);
+
+        const modalsContainer = document.getElementById('task-modals-container');
+        if (modalsContainer && !document.getElementById(`taskModal${data.task_id}`)) {
+            const modalEl = document.createElement('div');
+            modalEl.className = 'glycon-modal modal fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm';
+            modalEl.id = `taskModal${data.task_id}`;
+            modalEl.tabIndex = -1;
+            modalEl.innerHTML = `
+                <div class="bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl max-w-4xl w-full overflow-hidden">
+                    <div class="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/50">
+                        <div class="flex items-center gap-2.5">
+                            <h3 class="text-base font-semibold text-slate-100">Task #${GlyconUI.escapeHtml(data.task_id)} Telemetry (${GlyconUI.escapeHtml(data.task_type)})</h3>
+                        </div>
+                        <button type="button" data-modal-close class="text-slate-400 hover:text-slate-100 p-1.5 rounded-lg hover:bg-slate-800">&times;</button>
+                    </div>
+                    <div class="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
+                        <div>
+                            <h4 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Execution Result / Output</h4>
+                            <div id="shellcode-output-${GlyconUI.escapeHtml(data.task_id)}" class="p-4 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-slate-300">
+                                <span class="text-slate-500">Loading execution output...</span>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="px-6 py-3.5 bg-slate-950/60 border-t border-slate-800 flex justify-end">
+                        <button type="button" data-modal-close class="tactical-btn-secondary">Close</button>
+                    </div>
+                </div>
+            `;
+            modalsContainer.appendChild(modalEl);
+        }
         updateCounters();
     });
 
@@ -186,47 +232,50 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     });
 
-    // Load shellcode output when task modal opens
-    document.querySelectorAll('.modal').forEach(function(modal) {
-        modal.addEventListener('show.bs.modal', function(e) {
-            const taskId = modal.id.replace('taskModal', '');
-            const outputContainer = modal.querySelector('#shellcode-output-' + taskId);
-            if (!outputContainer) return;
+    // Delegated listener for task details modal
+    document.addEventListener('show.bs.modal', function(e) {
+        const modal = e.target.closest('.modal');
+        if (!modal || !modal.id.startsWith('taskModal')) return;
 
-            const triggeringButton = e.relatedTarget || document.querySelector(`button[data-bs-target="#${modal.id}"]`);
-            const agentId = triggeringButton ? triggeringButton.getAttribute('data-agent-id') : null;
-            if (!agentId) {
-                outputContainer.innerHTML = '<span class="text-amber-400">No agent ID found</span>';
-                return;
-            }
+        const taskId = modal.id.replace('taskModal', '');
+        const outputContainer = modal.querySelector('#shellcode-output-' + taskId);
+        if (!outputContainer) return;
 
-            fetch('/api/shellcode_outputs/' + agentId)
-                .then(r => r.json())
-                .then(data => {
-                    if (data.status === 'success' && data.outputs && data.outputs.length > 0) {
-                        const taskOutputs = data.outputs.filter(o => o.task_id == taskId);
-                        if (taskOutputs.length > 0) {
-                            outputContainer.innerHTML = taskOutputs.map(output => `
-                                <div class="mb-3 p-3 rounded-lg bg-slate-900 border border-slate-800">
-                                    <div class="flex items-center justify-between text-xs mb-1">
-                                        <span class="text-slate-400">${GlyconUI.escapeHtml(output.timestamp)}</span>
-                                        <span class="${output.status === 'success' ? 'text-emerald-400' : 'text-rose-400'} font-semibold">${GlyconUI.escapeHtml(output.status)}</span>
-                                    </div>
-                                    ${output.message ? `<p class="text-xs text-slate-300 mb-1">${GlyconUI.escapeHtml(output.message)}</p>` : ''}
-                                    ${output.output ? `<pre class="mt-2 p-2.5 rounded bg-slate-950 text-slate-200 text-xs overflow-x-auto">${GlyconUI.escapeHtml(output.output)}</pre>` : ''}
+        const triggeringButton = e.relatedTarget || document.querySelector(`button[data-modal-target="#${modal.id}"], button[data-bs-target="#${modal.id}"]`);
+        const agentId = triggeringButton ? triggeringButton.getAttribute('data-agent-id') : null;
+        if (!agentId) {
+            outputContainer.innerHTML = '<span class="text-amber-400">No agent ID found</span>';
+            return;
+        }
+
+        outputContainer.innerHTML = '<span class="text-slate-500">Loading execution output...</span>';
+
+        fetch('/api/shellcode_outputs/' + agentId)
+            .then(r => r.json())
+            .then(data => {
+                if (data.status === 'success' && data.outputs && data.outputs.length > 0) {
+                    const taskOutputs = data.outputs.filter(o => String(o.task_id) === String(taskId));
+                    if (taskOutputs.length > 0) {
+                        outputContainer.innerHTML = taskOutputs.map(output => `
+                            <div class="mb-3 last:mb-0 p-3 rounded-lg bg-slate-900 border border-slate-800">
+                                <div class="flex items-center justify-between text-xs mb-1">
+                                    <span class="text-slate-400">${GlyconUI.escapeHtml(output.timestamp)}</span>
+                                    <span class="${output.status === 'success' || output.status === 'completed' ? 'text-emerald-400' : 'text-rose-400'} font-semibold uppercase">${GlyconUI.escapeHtml(output.status)}</span>
                                 </div>
-                            `).join('');
-                        } else {
-                            outputContainer.innerHTML = '<span class="text-slate-500">No shellcode output recorded for this task</span>';
-                        }
+                                ${output.message ? `<p class="text-xs text-slate-300 mb-1">${GlyconUI.ansiToHtml(output.message)}</p>` : ''}
+                                ${output.output ? GlyconUI.formatTaskOutput(output.output, output.message || '') : ''}
+                            </div>
+                        `).join('');
                     } else {
-                        outputContainer.innerHTML = '<span class="text-slate-500">No shellcode output available</span>';
+                        outputContainer.innerHTML = '<span class="text-slate-500">No execution output recorded for this task</span>';
                     }
-                })
-                .catch(err => {
-                    outputContainer.innerHTML = `<span class="text-rose-400">Failed to load output: ${GlyconUI.escapeHtml(err.message)}</span>`;
-                });
-        });
+                } else {
+                    outputContainer.innerHTML = '<span class="text-slate-500">No execution output recorded for this task</span>';
+                }
+            })
+            .catch(err => {
+                outputContainer.innerHTML = `<span class="text-rose-400">Failed to load output: ${GlyconUI.escapeHtml(err.message)}</span>`;
+            });
     });
 });
 </script>

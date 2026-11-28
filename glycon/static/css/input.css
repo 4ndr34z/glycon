@@ -3,15 +3,350 @@
 @tailwind utilities;
 
 @layer base {
-  :root {
+  /* =========================================================================
+   * 1. Tactical Emerald (Default Theme)
+   * ========================================================================= */
+  :root,
+  [data-theme="emerald"] {
     color-scheme: dark;
+    /* Surfaces & Text (Slate scale) */
+    --c-slate-50:  248 250 252;
+    --c-slate-100: 241 245 249;
+    --c-slate-200: 226 232 240;
+    --c-slate-300: 203 213 225;
+    --c-slate-400: 148 163 184;
+    --c-slate-500: 100 116 139;
+    --c-slate-600: 71 85 105;
+    --c-slate-700: 51 65 85;
+    --c-slate-800: 30 41 59;
+    --c-slate-900: 15 23 42;
+    --c-slate-950: 2 6 23;
+    /* Primary Accent (Emerald) */
+    --c-pri-50:  236 253 245;
+    --c-pri-100: 209 250 229;
+    --c-pri-200: 167 243 208;
+    --c-pri-300: 110 231 183;
+    --c-pri-400: 52 211 153;
+    --c-pri-500: 16 185 129;
+    --c-pri-600: 5 150 105;
+    --c-pri-700: 4 120 87;
+    --c-pri-800: 6 95 70;
+    --c-pri-900: 6 78 59;
+    --c-pri-950: 2 44 34;
+    /* Secondary Accent (Cyan) */
+    --c-sec-50:  236 254 255;
+    --c-sec-100: 207 250 254;
+    --c-sec-200: 165 243 252;
+    --c-sec-300: 103 232 249;
+    --c-sec-400: 34 211 238;
+    --c-sec-500: 6 182 212;
+    --c-sec-600: 8 145 178;
+    --c-sec-700: 14 116 144;
+    --c-sec-800: 21 94 117;
+    --c-sec-900: 22 78 99;
+    --c-sec-950: 8 51 68;
+  }
+
+  /* =========================================================================
+   * 2. Cyber Matrix (Pure OLED Black & Phosphor Green)
+   * ========================================================================= */
+  [data-theme="obsidian"] {
+    color-scheme: dark;
+    --c-slate-50:  240 253 244;
+    --c-slate-100: 228 248 234;
+    --c-slate-200: 198 233 209;
+    --c-slate-300: 158 206 174;
+    --c-slate-400: 110 163 128;
+    --c-slate-500: 72 118 88;
+    --c-slate-600: 47 84 60;
+    --c-slate-700: 29 58 39;
+    --c-slate-800: 18 37 25;
+    --c-slate-900: 9 19 13;
+    --c-slate-950: 3 7 5;
+    /* Primary: Phosphor Green */
+    --c-pri-50:  240 253 244;
+    --c-pri-100: 220 252 231;
+    --c-pri-200: 187 247 208;
+    --c-pri-300: 134 239 172;
+    --c-pri-400: 74 222 128;
+    --c-pri-500: 34 197 94;
+    --c-pri-600: 22 163 74;
+    --c-pri-700: 21 128 61;
+    --c-pri-800: 22 101 52;
+    --c-pri-900: 20 83 45;
+    --c-pri-950: 5 46 22;
+    /* Secondary: Neon Lime / Teal */
+    --c-sec-50:  247 254 231;
+    --c-sec-100: 236 252 203;
+    --c-sec-200: 217 249 157;
+    --c-sec-300: 190 242 100;
+    --c-sec-400: 163 230 53;
+    --c-sec-500: 132 204 22;
+    --c-sec-600: 101 163 13;
+    --c-sec-700: 77 124 15;
+    --c-sec-800: 63 98 18;
+    --c-sec-900: 54 83 20;
+    --c-sec-950: 26 46 5;
+  }
+
+  /* =========================================================================
+   * 3. Cobalt Night Ops (Deep Navy & Electric Blue)
+   * ========================================================================= */
+  [data-theme="cobalt"] {
+    color-scheme: dark;
+    --c-slate-50:  244 248 255;
+    --c-slate-100: 232 240 254;
+    --c-slate-200: 207 222 248;
+    --c-slate-300: 171 195 235;
+    --c-slate-400: 125 154 204;
+    --c-slate-500: 86 114 163;
+    --c-slate-600: 59 84 130;
+    --c-slate-700: 36 56 94;
+    --c-slate-800: 22 37 66;
+    --c-slate-900: 11 20 39;
+    --c-slate-950: 4 9 20;
+    /* Primary: Electric Blue */
+    --c-pri-50:  239 246 255;
+    --c-pri-100: 219 234 254;
+    --c-pri-200: 191 219 254;
+    --c-pri-300: 147 197 253;
+    --c-pri-400: 96 165 250;
+    --c-pri-500: 59 130 246;
+    --c-pri-600: 37 99 235;
+    --c-pri-700: 29 78 216;
+    --c-pri-800: 30 64 175;
+    --c-pri-900: 30 58 138;
+    --c-pri-950: 23 37 84;
+    /* Secondary: Sky / Indigo */
+    --c-sec-50:  240 249 255;
+    --c-sec-100: 224 242 254;
+    --c-sec-200: 186 230 253;
+    --c-sec-300: 125 211 252;
+    --c-sec-400: 56 189 248;
+    --c-sec-500: 14 165 233;
+    --c-sec-600: 2 132 199;
+    --c-sec-700: 3 105 161;
+    --c-sec-800: 7 89 133;
+    --c-sec-900: 12 74 110;
+    --c-sec-950: 8 47 73;
+  }
+
+  /* =========================================================================
+   * 4. Crimson Red Team (Warm Obsidian & Adversary Crimson)
+   * ========================================================================= */
+  [data-theme="crimson"] {
+    color-scheme: dark;
+    --c-slate-50:  253 248 249;
+    --c-slate-100: 247 238 240;
+    --c-slate-200: 232 218 222;
+    --c-slate-300: 207 188 194;
+    --c-slate-400: 163 142 149;
+    --c-slate-500: 117 98 105;
+    --c-slate-600: 84 67 74;
+    --c-slate-700: 59 44 50;
+    --c-slate-800: 37 26 31;
+    --c-slate-900: 19 14 17;
+    --c-slate-950: 9 6 8;
+    /* Primary: Offensive Crimson Red */
+    --c-pri-50:  254 242 242;
+    --c-pri-100: 254 226 226;
+    --c-pri-200: 254 202 202;
+    --c-pri-300: 252 165 165;
+    --c-pri-400: 248 113 113;
+    --c-pri-500: 239 68 68;
+    --c-pri-600: 220 38 38;
+    --c-pri-700: 185 28 28;
+    --c-pri-800: 153 27 27;
+    --c-pri-900: 127 29 29;
+    --c-pri-950: 69 10 10;
+    /* Secondary: Tactical Orange */
+    --c-sec-50:  255 247 237;
+    --c-sec-100: 255 237 213;
+    --c-sec-200: 254 215 170;
+    --c-sec-300: 253 186 116;
+    --c-sec-400: 251 146 60;
+    --c-sec-500: 249 115 22;
+    --c-sec-600: 234 88 12;
+    --c-sec-700: 194 65 12;
+    --c-sec-800: 154 52 18;
+    --c-sec-900: 124 45 18;
+    --c-sec-950: 67 20 7;
+  }
+
+  /* =========================================================================
+   * 5. Phantom Violet (Deep Amethyst & Cyberpunk Purple)
+   * ========================================================================= */
+  [data-theme="phantom"] {
+    color-scheme: dark;
+    --c-slate-50:  250 245 255;
+    --c-slate-100: 243 235 254;
+    --c-slate-200: 226 214 247;
+    --c-slate-300: 199 182 232;
+    --c-slate-400: 155 135 196;
+    --c-slate-500: 112 93 153;
+    --c-slate-600: 78 62 117;
+    --c-slate-700: 53 39 87;
+    --c-slate-800: 34 24 61;
+    --c-slate-900: 18 12 36;
+    --c-slate-950: 8 5 18;
+    /* Primary: Neon Purple / Violet */
+    --c-pri-50:  250 245 255;
+    --c-pri-100: 243 232 255;
+    --c-pri-200: 233 213 255;
+    --c-pri-300: 216 180 254;
+    --c-pri-400: 192 132 252;
+    --c-pri-500: 168 85 247;
+    --c-pri-600: 147 51 234;
+    --c-pri-700: 126 34 206;
+    --c-pri-800: 107 33 168;
+    --c-pri-900: 88 28 135;
+    --c-pri-950: 59 7 100;
+    /* Secondary: Fuchsia / Hot Pink */
+    --c-sec-50:  253 242 248;
+    --c-sec-100: 252 231 243;
+    --c-sec-200: 251 207 232;
+    --c-sec-300: 249 168 212;
+    --c-sec-400: 244 114 182;
+    --c-sec-500: 236 72 153;
+    --c-sec-600: 219 39 119;
+    --c-sec-700: 190 24 93;
+    --c-sec-800: 157 23 77;
+    --c-sec-900: 131 24 67;
+    --c-sec-950: 80 7 36;
+  }
+
+  /* =========================================================================
+   * 6. Amber Ghost (Carbon Bronze & Tactical Gold/Amber)
+   * ========================================================================= */
+  [data-theme="amber"] {
+    color-scheme: dark;
+    --c-slate-50:  254 252 246;
+    --c-slate-100: 248 243 232;
+    --c-slate-200: 233 224 206;
+    --c-slate-300: 207 195 171;
+    --c-slate-400: 164 150 124;
+    --c-slate-500: 120 107 84;
+    --c-slate-600: 87 76 57;
+    --c-slate-700: 61 52 38;
+    --c-slate-800: 38 32 23;
+    --c-slate-900: 20 17 12;
+    --c-slate-950: 10 8 5;
+    /* Primary: Tactical Amber */
+    --c-pri-50:  255 251 235;
+    --c-pri-100: 254 243 199;
+    --c-pri-200: 253 230 138;
+    --c-pri-300: 252 211 77;
+    --c-pri-400: 251 191 36;
+    --c-pri-500: 245 158 11;
+    --c-pri-600: 217 119 6;
+    --c-pri-700: 180 83 9;
+    --c-pri-800: 146 64 14;
+    --c-pri-900: 120 53 15;
+    --c-pri-950: 69 26 3;
+    /* Secondary: Warm Copper / Yellow */
+    --c-sec-50:  254 252 232;
+    --c-sec-100: 254 249 195;
+    --c-sec-200: 254 240 138;
+    --c-sec-300: 253 224 71;
+    --c-sec-400: 250 204 21;
+    --c-sec-500: 234 179 8;
+    --c-sec-600: 202 138 4;
+    --c-sec-700: 161 98 7;
+    --c-sec-800: 133 77 14;
+    --c-sec-900: 113 63 18;
+    --c-sec-950: 66 32 6;
+  }
+
+  /* =========================================================================
+   * 7. Arctic Nord (Soft Polar Slate & Frost Ice Blue)
+   * ========================================================================= */
+  [data-theme="nord"] {
+    color-scheme: dark;
+    --c-slate-50:  236 239 244;
+    --c-slate-100: 229 233 240;
+    --c-slate-200: 216 222 233;
+    --c-slate-300: 192 201 216;
+    --c-slate-400: 154 167 188;
+    --c-slate-500: 123 136 161;
+    --c-slate-600: 97 110 136;
+    --c-slate-700: 76 86 106;
+    --c-slate-800: 59 66 82;
+    --c-slate-900: 46 52 64;
+    --c-slate-950: 31 35 44;
+    /* Primary: Nord Frost Cyan-Blue */
+    --c-pri-50:  240 248 250;
+    --c-pri-100: 221 239 245;
+    --c-pri-200: 192 225 235;
+    --c-pri-300: 158 209 223;
+    --c-pri-400: 136 192 208;
+    --c-pri-500: 109 170 189;
+    --c-pri-600: 94 129 172;
+    --c-pri-700: 76 108 148;
+    --c-pri-800: 62 89 122;
+    --c-pri-900: 50 72 99;
+    --c-pri-950: 31 46 66;
+    /* Secondary: Nord Aurora Teal */
+    --c-sec-50:  241 249 249;
+    --c-sec-100: 222 240 240;
+    --c-sec-200: 193 226 225;
+    --c-sec-300: 165 211 210;
+    --c-sec-400: 143 188 187;
+    --c-sec-500: 118 168 167;
+    --c-sec-600: 96 145 144;
+    --c-sec-700: 78 120 119;
+    --c-sec-800: 63 97 96;
+    --c-sec-900: 52 79 79;
+    --c-sec-950: 30 48 48;
+  }
+
+  /* =========================================================================
+   * 8. Daylight Ops (High-Contrast Light Theme)
+   * ========================================================================= */
+  [data-theme="daylight"] {
+    color-scheme: light;
+    /* Inverted Slate Scale: 950/900 are light surfaces, 100/200 are dark ink text */
+    --c-slate-50:  2 6 23;
+    --c-slate-100: 15 23 42;
+    --c-slate-200: 30 41 59;
+    --c-slate-300: 51 65 85;
+    --c-slate-400: 71 85 105;
+    --c-slate-500: 100 116 139;
+    --c-slate-600: 148 163 184;
+    --c-slate-700: 203 213 225;
+    --c-slate-800: 226 232 240;
+    --c-slate-900: 255 255 255;
+    --c-slate-950: 241 245 249;
+    /* Primary: High-Contrast Tactical Blue-Teal */
+    --c-pri-50:  240 249 255;
+    --c-pri-100: 224 242 254;
+    --c-pri-200: 14 116 144;
+    --c-pri-300: 3 105 161;
+    --c-pri-400: 2 132 199;
+    --c-pri-500: 14 165 233;
+    --c-pri-600: 2 132 199;
+    --c-pri-700: 3 105 161;
+    --c-pri-800: 7 89 133;
+    --c-pri-900: 12 74 110;
+    --c-pri-950: 224 242 254;
+    /* Secondary: Deep Teal */
+    --c-sec-50:  240 253 250;
+    --c-sec-100: 204 251 241;
+    --c-sec-200: 15 118 110;
+    --c-sec-300: 15 118 110;
+    --c-sec-400: 13 148 136;
+    --c-sec-500: 20 184 166;
+    --c-sec-600: 13 148 136;
+    --c-sec-700: 15 118 110;
+    --c-sec-800: 17 94 89;
+    --c-sec-900: 19 78 74;
+    --c-sec-950: 204 251 241;
   }
 
   body {
-    @apply bg-slate-950 text-slate-100 antialiased selection:bg-emerald-500/30 selection:text-emerald-200;
+    @apply bg-slate-950 text-slate-100 antialiased selection:bg-emerald-500/30 selection:text-emerald-200 transition-colors duration-150;
   }
 
-  /* Custom dark tactical scrollbars */
+  /* Custom tactical scrollbars */
   ::-webkit-scrollbar {
     width: 8px;
     height: 8px;
@@ -31,16 +366,32 @@
     @apply bg-slate-900/80 backdrop-blur-md border border-slate-800/80 rounded-xl shadow-lg overflow-hidden;
   }
 
+  [data-theme="daylight"] .tactical-card {
+    @apply bg-slate-900/95 border-slate-700/80 shadow-sm;
+  }
+
   .tactical-card-header {
     @apply px-5 py-4 border-b border-slate-800/80 bg-slate-900/50 flex items-center justify-between gap-4;
+  }
+
+  [data-theme="daylight"] .tactical-card-header {
+    @apply bg-slate-950/60 border-slate-700/70;
   }
 
   .tactical-input {
     @apply w-full bg-slate-950/90 border border-slate-800 rounded-lg px-3.5 py-2 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500/70 focus:ring-2 focus:ring-emerald-500/20 transition-all disabled:opacity-50 disabled:cursor-not-allowed;
   }
 
+  [data-theme="daylight"] .tactical-input {
+    @apply bg-slate-950 border-slate-700 text-slate-100 placeholder-slate-500;
+  }
+
   .tactical-select {
     @apply bg-slate-950/90 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500/70 focus:ring-2 focus:ring-emerald-500/20 transition-all;
+  }
+
+  [data-theme="daylight"] .tactical-select {
+    @apply bg-slate-950 border-slate-700 text-slate-100;
   }
 
   .tactical-btn-primary {
@@ -60,11 +411,11 @@
   }
 
   .tactical-btn-secondary {
-    @apply inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium bg-slate-800/90 text-slate-200 border border-slate-700/80 hover:bg-slate-700/80 hover:text-white transition-all disabled:opacity-50 disabled:cursor-not-allowed;
+    @apply inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium bg-slate-800/90 text-slate-200 border border-slate-700/80 hover:bg-slate-700/80 hover:text-slate-100 transition-all disabled:opacity-50 disabled:cursor-not-allowed;
   }
 
   .tactical-btn-ghost {
-    @apply inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800/80 border border-transparent hover:border-slate-700/70 transition-all;
+    @apply inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-slate-100 hover:bg-slate-800/80 border border-transparent hover:border-slate-700/70 transition-all;
   }
 
   .tactical-table {
@@ -83,9 +434,60 @@
     @apply px-4 py-3 text-slate-200 align-middle;
   }
 
+  /* Preserve semantic green for online/active/completed badges across all themes (e.g. Crimson/Amber) */
+  .badge-status-online,
+  .badge-status-completed,
+  .badge-status-connected,
+  .badge-status-active,
+  .badge-status-enabled,
+  .badge-status-success {
+    background-color: rgba(16, 185, 129, 0.15) !important;
+    color: #34d399 !important;
+    border-color: rgba(16, 185, 129, 0.35) !important;
+  }
+  .badge-status-online > span,
+  .badge-status-completed > span,
+  .badge-status-connected > span,
+  .badge-status-active > span,
+  .badge-status-enabled > span,
+  .badge-status-success > span {
+    background-color: #34d399 !important;
+  }
+
+  [data-theme="daylight"] .badge-status-online,
+  [data-theme="daylight"] .badge-status-completed,
+  [data-theme="daylight"] .badge-status-connected,
+  [data-theme="daylight"] .badge-status-active,
+  [data-theme="daylight"] .badge-status-enabled,
+  [data-theme="daylight"] .badge-status-success {
+    background-color: rgba(16, 185, 129, 0.14) !important;
+    color: #047857 !important;
+    border-color: rgba(5, 150, 105, 0.35) !important;
+  }
+  [data-theme="daylight"] .badge-status-online > span,
+  [data-theme="daylight"] .badge-status-completed > span,
+  [data-theme="daylight"] .badge-status-connected > span,
+  [data-theme="daylight"] .badge-status-active > span,
+  [data-theme="daylight"] .badge-status-enabled > span,
+  [data-theme="daylight"] .badge-status-success > span {
+    background-color: #059669 !important;
+  }
+
+  [data-theme="daylight"] .text-amber-400,
+  [data-theme="daylight"] .text-amber-300 {
+    color: #b45309;
+  }
+  [data-theme="daylight"] .text-rose-400,
+  [data-theme="daylight"] .text-rose-300 {
+    color: #be123c;
+  }
+
   /* Agent status row highlights */
   tr.agent-online {
-    @apply bg-emerald-500/[0.03] hover:bg-emerald-500/[0.08];
+    background-color: rgba(16, 185, 129, 0.04);
+  }
+  tr.agent-online:hover {
+    background-color: rgba(16, 185, 129, 0.09);
   }
   tr.agent-inactive {
     @apply bg-amber-500/[0.03] hover:bg-amber-500/[0.08];
@@ -108,7 +510,7 @@
     cursor: col-resize;
     opacity: 0;
     transition: opacity 0.15s;
-    background: rgba(16, 185, 129, 0.35);
+    background: rgb(var(--c-pri-500) / 0.4);
   }
   .resizable-table th:hover .resize-handle,
   .resizable-table th.resizing .resize-handle {

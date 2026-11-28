@@ -202,8 +202,9 @@ document.addEventListener('DOMContentLoaded', function() {
 
     // Mouse throttling & drag tracking
     let lastMouseMoveSent = 0;
-    const MOUSE_MOVE_THROTTLE_MS = 40; // Max 25 updates/sec
+    const MOUSE_MOVE_THROTTLE_MS = 35; // Max ~28 updates/sec
     let isMouseDown = false;
+    let isDragging = false;
     let mouseDownStartPos = null;
     let mouseDownTime = 0;
     let activeButton = 'left';
@@ -595,16 +596,61 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 
     // Mouse Events
-    screenshotImg.addEventListener('mousemove', function(e) {
+    window.addEventListener('mousemove', function(e) {
         if (!isControlling || !socket) return;
-        updateMouseCursorPosition(e.clientX, e.clientY);
+        const isOverImg = (e.target === screenshotImg);
+        if (isOverImg || isMouseDown) {
+            updateMouseCursorPosition(e.clientX, e.clientY);
+        }
 
-        if (!followCursorToggle.checked && !isMouseDown) return;
+        const coords = getImageCoordinates(e.clientX, e.clientY);
+
+        if (isMouseDown && mouseDownStartPos) {
+            const dx = Math.abs(coords.x - mouseDownStartPos.x);
+            const dy = Math.abs(coords.y - mouseDownStartPos.y);
+
+            if (!isDragging && (dx > 3 || dy > 3)) {
+                isDragging = true;
+                socket.emit('mouse_down', {
+                    agent_id: AGENT_ID,
+                    x: mouseDownStartPos.x,
+                    y: mouseDownStartPos.y,
+                    button: activeButton
+                });
+                const midX = Math.round((mouseDownStartPos.x + coords.x) / 2);
+                const midY = Math.round((mouseDownStartPos.y + coords.y) / 2);
+                socket.emit('mouse_move', {
+                    agent_id: AGENT_ID,
+                    x: midX,
+                    y: midY
+                });
+                socket.emit('mouse_move', {
+                    agent_id: AGENT_ID,
+                    x: coords.x,
+                    y: coords.y
+                });
+                lastMouseMoveSent = performance.now();
+                return;
+            }
+
+            if (isDragging) {
+                const now = performance.now();
+                if (now - lastMouseMoveSent < MOUSE_MOVE_THROTTLE_MS) return;
+                lastMouseMoveSent = now;
+                socket.emit('mouse_move', {
+                    agent_id: AGENT_ID,
+                    x: coords.x,
+                    y: coords.y
+                });
+            }
+            return;
+        }
+
+        if (!isOverImg || !followCursorToggle.checked) return;
         const now = performance.now();
         if (now - lastMouseMoveSent < MOUSE_MOVE_THROTTLE_MS) return;
         lastMouseMoveSent = now;
 
-        const coords = getImageCoordinates(e.clientX, e.clientY);
         socket.emit('mouse_move', {
             agent_id: AGENT_ID,
             x: coords.x,
@@ -620,6 +666,7 @@ document.addEventListener('DOMContentLoaded', function() {
         activeButton = e.button === 2 ? 'right' : (e.button === 1 ? 'middle' : 'left');
         const coords = getImageCoordinates(e.clientX, e.clientY);
         isMouseDown = true;
+        isDragging = false;
         mouseDownStartPos = { x: coords.x, y: coords.y, clientX: e.clientX, clientY: e.clientY };
         mouseDownTime = performance.now();
 
@@ -628,33 +675,66 @@ document.addEventListener('DOMContentLoaded', function() {
 
     window.addEventListener('mouseup', function(e) {
         if (!isMouseDown || !isControlling || !socket) return;
+        const wasDragging = isDragging;
+        const startPos = mouseDownStartPos;
+        const btn = activeButton;
         isMouseDown = false;
+        isDragging = false;
 
         const coords = getImageCoordinates(e.clientX, e.clientY);
-        const dx = Math.abs(coords.x - (mouseDownStartPos ? mouseDownStartPos.x : coords.x));
-        const dy = Math.abs(coords.y - (mouseDownStartPos ? mouseDownStartPos.y : coords.y));
-        const heldMs = performance.now() - mouseDownTime;
+        const dx = Math.abs(coords.x - (startPos ? startPos.x : coords.x));
+        const dy = Math.abs(coords.y - (startPos ? startPos.y : coords.y));
 
-        if (dx > 8 || dy > 8 || heldMs > 350) {
-            // Drag & drop operation
-            socket.emit('mouse_down', {
-                agent_id: AGENT_ID,
-                x: mouseDownStartPos.x,
-                y: mouseDownStartPos.y,
-                button: activeButton
-            });
-            socket.emit('mouse_up', {
+        if (wasDragging) {
+            socket.emit('mouse_move', {
                 agent_id: AGENT_ID,
                 x: coords.x,
-                y: coords.y,
-                button: activeButton
+                y: coords.y
             });
+            setTimeout(() => {
+                if (socket && socket.connected) {
+                    socket.emit('mouse_up', {
+                        agent_id: AGENT_ID,
+                        x: coords.x,
+                        y: coords.y,
+                        button: btn
+                    });
+                }
+            }, 25);
+        } else if (startPos && (dx > 4 || dy > 4)) {
+            // Fast flick drag where mouseup arrived before mousemove threshold
+            socket.emit('mouse_down', {
+                agent_id: AGENT_ID,
+                x: startPos.x,
+                y: startPos.y,
+                button: btn
+            });
+            socket.emit('mouse_move', {
+                agent_id: AGENT_ID,
+                x: Math.round((startPos.x + coords.x) / 2),
+                y: Math.round((startPos.y + coords.y) / 2)
+            });
+            socket.emit('mouse_move', {
+                agent_id: AGENT_ID,
+                x: coords.x,
+                y: coords.y
+            });
+            setTimeout(() => {
+                if (socket && socket.connected) {
+                    socket.emit('mouse_up', {
+                        agent_id: AGENT_ID,
+                        x: coords.x,
+                        y: coords.y,
+                        button: btn
+                    });
+                }
+            }, 25);
         } else {
             socket.emit('mouse_click', {
                 agent_id: AGENT_ID,
                 x: coords.x,
                 y: coords.y,
-                button: activeButton
+                button: btn
             });
         }
     });
