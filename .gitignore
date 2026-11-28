@@ -12,6 +12,8 @@ glycon/uploads/
 uploads/*
 !uploads/arsenal/
 !uploads/arsenal/**
+uploads/arsenal/winPEASany.exe
+uploads/arsenal/winPEASx64.exe
 !uploads/vaporlink_www/
 !uploads/vaporlink_www/index.html
 screenshots/
